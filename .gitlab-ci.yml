@@ -6,6 +6,14 @@ stages:
 
 workflow:
   rules:
+    # A configuration-only cutover check can run on the merge itself without publishing.
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_TITLE =~ /\[kas-verify\]$/'
+      variables:
+        KAS_VERIFY_ONLY: "true"
+    - if: '$KAS_VERIFY_ONLY == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && ($CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web")'
+    - &skip-on-agent-check
+      if: '$KAS_VERIFY_ONLY == "true"'
+      when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_TAG'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
@@ -38,6 +46,7 @@ sonarqube-check:
         -Dsonar.token="${SONAR_TOKEN}"
   allow_failure: true
   rules:
+    - *skip-on-agent-check
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
@@ -59,6 +68,7 @@ github-mirror:
       git push github "HEAD:${CI_COMMIT_REF_NAME}" --force
   allow_failure: true
   rules:
+    - *skip-on-agent-check
     - if: '$CI_COMMIT_TAG'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
@@ -103,6 +113,7 @@ docker-build-and-push:
       dotenv: build.env
     expire_in: 1 week
   rules:
+    - *skip-on-agent-check
     - if: '$CI_COMMIT_TAG'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
@@ -138,6 +149,7 @@ helm-build:
       dotenv: build.env
     expire_in: 1 week
   rules:
+    - *skip-on-agent-check
     - if: '$CI_COMMIT_TAG'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
@@ -230,6 +242,7 @@ image-sign:
   after_script:
     - rm -f cosign.key
   rules:
+    - *skip-on-agent-check
     - if: '$CI_COMMIT_TAG'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
@@ -306,4 +319,48 @@ helm-deploy:
   after_script:
     - rm -f custom.yaml kubeconfig
   rules:
+    - *skip-on-agent-check
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+kas-verify:
+  stage: check
+  image: registry.gdut.edu.cn/docker/dtzar/helm-kubectl:3.8.0
+  tags: [dev]
+  environment:
+    name: production
+    action: verify
+  rules:
+    - if: '$KAS_VERIFY_ONLY == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"'
+  script:
+    - |
+      set -eu
+      ctx='andyzhang32767/gdutnic-duty-scheduling:gdutnic-duty-scheduling-gitlab-agent'
+      ns=nic-attendance
+      release=duty-scheduling
+      test -s "${KUBECONFIG:?GitLab did not supply the Agent kubeconfig}"
+      kube() { kubectl --context="$ctx" --namespace="$ns" --request-timeout=20s "$@"; }
+      kube get deployment "$release" -o name
+      helm --kube-context "$ctx" --namespace "$ns" status "$release" >/dev/null
+      echo "Verified Helm release: $ns/$release"
+
+      # SubjectAccessReviews only: ask about upgrade permissions without exercising them.
+      failed=0
+      for resource in deployments.apps services secrets persistentvolumeclaims serviceaccounts ingresses.networking.k8s.io; do
+        for verb in get create patch delete; do
+          if ! kube auth can-i "$verb" "$resource" --quiet; then
+            echo "Permission not confirmed: $verb $resource in $ns" >&2
+            failed=1
+          fi
+        done
+      done
+      for verb in list update; do
+        if ! kube auth can-i "$verb" secrets --quiet; then
+          echo "Permission not confirmed: $verb secrets (Helm release history) in $ns" >&2
+          failed=1
+        fi
+      done
+      if kube auth can-i '*' '*' --all-namespaces --quiet; then
+        echo 'Agent has unrestricted resource access across namespaces; narrow its Kubernetes RBAC before cutover.' >&2
+        failed=1
+      fi
+      exit "$failed"
