@@ -4,3 +4,9 @@ ci_access:
       environments:
         - production
       protected_branches_only: true
+
+user_access:
+  access_as:
+    agent: {}
+  projects:
+    - id: andyzhang32767/gdutnic-duty-scheduling
