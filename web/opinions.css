@@ -1,9 +1,39 @@
-.ledger { max-width: 58rem; margin: auto; padding: 1.5rem; }
-.ledger label { display: grid; gap: .35rem; flex: 1; }
-.ledger .tools, .ledger .images { display: flex; flex-wrap: wrap; align-items: end; gap: .65rem; }
-.ledger article { margin: 1rem 0; padding: 1rem; border: 1px solid currentColor; border-radius: 1rem; overflow-wrap: anywhere; }
-.ledger .description { white-space: pre-wrap; }
-.ledger .images img { max-width: 9rem; height: 6rem; object-fit: contain; }
-.ledger dialog { width: min(36rem, 94vw); max-height: 90vh; overflow: auto; }
-.ledger dialog form { display: grid; gap: .8rem; }
-.ledger [hidden] { display: none !important; }
+/* Layout specific to the ledger; surfaces, fields and buttons come from the workspace. */
+#opinionsPage .hero > a { align-self: center; }
+.opinion-search, .opinion-row, .opinion-actions, .opinion-pages, .opinion-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.opinion-search { margin: 0 0 16px; }
+.opinion-search label { flex: 1; max-width: 36rem; min-width: 0; margin: 0; }
+.opinion-row { justify-content: space-between; }
+.opinion-actions { flex-wrap: wrap; }
+.opinion-pages { justify-content: center; padding: 8px; }
+.opinion-record { overflow-wrap: anywhere; }
+.opinion-record h3 { margin: 0; font-size: 16px; }
+.opinion-meta { flex-wrap: wrap; color: var(--md-on-surface-variant); font-size: 12px; margin: 6px 0 0; }
+.opinion-meta > * + * { border-inline-start: 1px solid var(--md-outline); padding-inline-start: 8px; }
+.opinion-description { white-space: pre-wrap; color: var(--md-on-surface); }
+.opinion-images { display: flex; flex-wrap: wrap; gap: 8px; }
+.opinion-images:not(:empty) { margin: 12px 0; }
+.opinion-images img { display: block; width: 104px; height: 80px; object-fit: contain; border-radius: var(--md-radius-sm); background: var(--md-surface-low); }
+.opinion-preview { position: relative; }
+.opinion-preview .btn { position: absolute; top: 2px; right: 2px; }
+.opinion-actions:empty { display: none; }
+#opinionsPage dialog { width: 480px; }
+#opinionsPage dialog form > label { margin-bottom: 14px; }
+.opinion-upload { padding: 14px; border-radius: var(--md-radius-lg); background: var(--md-surface-low); }
+.opinion-upload p { margin: 6px 0 12px; }
+.opinion-upload .opinion-images:not(:empty) { margin-bottom: 0; }
+.opinion-upload .opinion-row span { color: var(--md-on-surface-variant); }
+#opinionsPage dialog footer { justify-content: flex-end; margin-top: 16px; }
+.opinion-error { color: var(--md-error); }
+body[data-admin="false"] .delete-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+body[data-admin="false"] #deleteConfirmBody { overflow-wrap: anywhere; }
+.opinion-error:empty, .opinion-message:empty { display: none; }
+.opinion-message { padding-bottom: 12px; overflow-wrap: anywhere; }
+.opinion-message a { text-decoration: underline; }
+@media (max-width: 800px) {
+  #opinionsPage .hero > a { align-self: flex-start; }
+}
