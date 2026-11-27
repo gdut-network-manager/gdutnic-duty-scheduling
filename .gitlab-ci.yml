@@ -338,6 +338,14 @@ kas-verify:
       ns=nic-attendance
       release=duty-scheduling
       test -s "${KUBECONFIG:?GitLab did not supply the Agent kubeconfig}"
+      # This instance advertises the WebSocket listener as its Kubernetes proxy.
+      # Override only that known URL, in the job-local config for this context.
+      server=$(kubectl config view --minify --context="$ctx" -o jsonpath='{.clusters[0].cluster.server}')
+      if [ "${server%/}" = 'https://kas.git.gdutnic.com' ]; then
+        cluster=$(kubectl config view --minify --context="$ctx" -o jsonpath='{.clusters[0].name}')
+        kubectl config set-cluster "$cluster" --server='https://git.gdutnic.com/-/kubernetes-agent/k8s-proxy/' >/dev/null
+        echo 'Using the Kubernetes API proxy on git.gdutnic.com for this verification.'
+      fi
       kube() { kubectl --context="$ctx" --namespace="$ns" --request-timeout=20s "$@"; }
       kube get deployment "$release" -o name
       helm --kube-context "$ctx" --namespace "$ns" status "$release" >/dev/null
