@@ -246,13 +246,30 @@ image-sign:
     - if: '$CI_COMMIT_TAG'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
-# 部署到目标集群。只有默认分支会执行，且需要 GitLab 里配置 KUBECONFIG_DATA
-# 和 VALUES_BASE64；未配置时打印提示并跳过，不会让流水线变红。
-helm-deploy:
-  stage: deploy
+.production-agent:
   image: registry.gdut.edu.cn/docker/dtzar/helm-kubectl:3.8.0
-  tags:
-    - dev
+  tags: [dev]
+  variables:
+    DEPLOY_NAMESPACE: nic-attendance
+    DEPLOY_RELEASE: duty-scheduling
+  before_script:
+    - |
+      set -eu
+      ctx='andyzhang32767/gdutnic-duty-scheduling:gdutnic-duty-scheduling-gitlab-agent'
+      test -s "${KUBECONFIG:?GitLab did not supply the Agent kubeconfig}"
+      # This instance advertises the WebSocket listener as its Kubernetes proxy.
+      # Override only that known URL, in the job-local config for this context.
+      server=$(kubectl config view --minify --context="$ctx" -o jsonpath='{.clusters[0].cluster.server}')
+      if [ "${server%/}" = 'https://kas.git.gdutnic.com' ]; then
+        cluster=$(kubectl config view --minify --context="$ctx" -o jsonpath='{.clusters[0].name}')
+        kubectl config set-cluster "$cluster" --server='https://git.gdutnic.com/-/kubernetes-agent/k8s-proxy/' >/dev/null
+      fi
+      kube() { kubectl --context="$ctx" --namespace="$DEPLOY_NAMESPACE" --request-timeout=20s "$@"; }
+      echo "Using GitLab Agent $ctx for $DEPLOY_NAMESPACE/$DEPLOY_RELEASE"
+
+helm-deploy:
+  extends: .production-agent
+  stage: deploy
   needs:
     - job: docker-build-and-push
       artifacts: true
@@ -265,8 +282,6 @@ helm-deploy:
     name: production
     url: https://attendance.gdutnic.com
   variables:
-    DEPLOY_NAMESPACE: gdutnic
-    DEPLOY_RELEASE: duty-scheduling
     DEPLOY_TIMEOUT: 10m
     # --debug 会把 USER-SUPPLIED VALUES（含明文密码）和渲染后的 MANIFEST
     # 打进 job 日志，只在排查问题时手动触发一次并设为 "true"。
@@ -274,21 +289,15 @@ helm-deploy:
   script:
     - |
       set -eu
-      if [ -z "${KUBECONFIG_DATA:-}" ] || [ -z "${VALUES_BASE64:-}" ]; then
-        echo "KUBECONFIG_DATA / VALUES_BASE64 未配置，跳过部署。"
-        exit 0
-      fi
-
-      export KUBECONFIG="${CI_PROJECT_DIR}/kubeconfig"
-      printf '%s' "${KUBECONFIG_DATA}" | base64 -d > "${KUBECONFIG}"
-      printf '%s' "${VALUES_BASE64}" | base64 -d > custom.yaml
-      chmod 600 "${KUBECONFIG}" custom.yaml
+      umask 077
+      : "${VALUES_BASE64:?Production Helm values are required}"
+      printf '%s' "$VALUES_BASE64" | base64 -d > custom.yaml
 
       echo "部署 ${DEPLOY_RELEASE}/${CHART_NAME}:${CHART_VERSION}，镜像 tag ${IMAGE_TAG}"
 
       kubectl version --client
       # kubeconfig 或网络不通时在这里尽早失败，而不是等 helm 超时。
-      kubectl get --raw=/version >/dev/null
+      kube get --raw=/version >/dev/null
       helm version --short
 
       echo "${PASSWORD}" | helm registry login "${HARBORHOST}" \
@@ -308,6 +317,7 @@ helm-deploy:
 
       helm upgrade --install "${DEPLOY_RELEASE}" \
         "oci://${HARBORHOST}/${CHART_PROJECT}/${CHART_NAME}" \
+        --kube-context "$ctx" \
         --version "${CHART_VERSION}" \
         --namespace "${DEPLOY_NAMESPACE}" \
         --values custom.yaml \
@@ -316,16 +326,17 @@ helm-deploy:
         --timeout "${DEPLOY_TIMEOUT}" \
         --history-max 10 \
         ${HELM_DEBUG_FLAG}
+      kube get deployment -l "app.kubernetes.io/instance=$DEPLOY_RELEASE" \
+        -o 'custom-columns=DEPLOYMENT:.metadata.name,READY:.status.readyReplicas,IMAGE:.spec.template.spec.containers[*].image'
   after_script:
-    - rm -f custom.yaml kubeconfig
+    - rm -f custom.yaml
   rules:
     - *skip-on-agent-check
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
 kas-verify:
+  extends: .production-agent
   stage: check
-  image: registry.gdut.edu.cn/docker/dtzar/helm-kubectl:3.8.0
-  tags: [dev]
   environment:
     name: production
     action: verify
@@ -334,19 +345,8 @@ kas-verify:
   script:
     - |
       set -eu
-      ctx='andyzhang32767/gdutnic-duty-scheduling:gdutnic-duty-scheduling-gitlab-agent'
-      ns=nic-attendance
-      release=duty-scheduling
-      test -s "${KUBECONFIG:?GitLab did not supply the Agent kubeconfig}"
-      # This instance advertises the WebSocket listener as its Kubernetes proxy.
-      # Override only that known URL, in the job-local config for this context.
-      server=$(kubectl config view --minify --context="$ctx" -o jsonpath='{.clusters[0].cluster.server}')
-      if [ "${server%/}" = 'https://kas.git.gdutnic.com' ]; then
-        cluster=$(kubectl config view --minify --context="$ctx" -o jsonpath='{.clusters[0].name}')
-        kubectl config set-cluster "$cluster" --server='https://git.gdutnic.com/-/kubernetes-agent/k8s-proxy/' >/dev/null
-        echo 'Using the Kubernetes API proxy on git.gdutnic.com for this verification.'
-      fi
-      kube() { kubectl --context="$ctx" --namespace="$ns" --request-timeout=20s "$@"; }
+      ns=$DEPLOY_NAMESPACE
+      release=$DEPLOY_RELEASE
       kube get deployment "$release" -o name
       helm --kube-context "$ctx" --namespace "$ns" status "$release" >/dev/null
       echo "Verified Helm release: $ns/$release"
