@@ -1,0 +1,9 @@
+.ledger { max-width: 58rem; margin: auto; padding: 1.5rem; }
+.ledger label { display: grid; gap: .35rem; flex: 1; }
+.ledger .tools, .ledger .images { display: flex; flex-wrap: wrap; align-items: end; gap: .65rem; }
+.ledger article { margin: 1rem 0; padding: 1rem; border: 1px solid currentColor; border-radius: 1rem; overflow-wrap: anywhere; }
+.ledger .description { white-space: pre-wrap; }
+.ledger .images img { max-width: 9rem; height: 6rem; object-fit: contain; }
+.ledger dialog { width: min(36rem, 94vw); max-height: 90vh; overflow: auto; }
+.ledger dialog form { display: grid; gap: .8rem; }
+.ledger [hidden] { display: none !important; }

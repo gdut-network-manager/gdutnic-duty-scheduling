@@ -9,7 +9,8 @@ from pathlib import Path
 from server import db
 
 TABLES = ('settings', 'users', 'permission_groups', 'member_accounts', 'shifts', 'attendance',
-          'attendance_history', 'operation_log', 'weekly_instances', 'push_deliveries')
+          'attendance_history', 'operation_log', 'weekly_instances', 'push_deliveries',
+          'opinion_records', 'opinion_attachments')
 
 
 def migrate(source):

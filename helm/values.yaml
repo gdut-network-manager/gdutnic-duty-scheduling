@@ -50,7 +50,9 @@ service:
 ingress:
   enabled: false
   className: nginx
-  annotations: {}
+  annotations:
+    # Six 5 MiB screenshots plus the multipart form envelope.
+    nginx.ingress.kubernetes.io/proxy-body-size: "32m"
   hosts:
     - host: duty.example.com
       paths:

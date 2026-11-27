@@ -6,6 +6,8 @@ import uuid
 from server import db, root_admin
 
 PERMISSIONS = {
+    'opinions': ('舆情登记', '查看团队台账、新增记录并维护本人登记'),
+    'opinion_manage': ('舆情管理', '包含登记权限，可编辑及删除团队记录'),
     'duty': ('打卡', '在概览中完成到岗签到'),
     'schedule_list': ('排班列表', '查看所有人员的已生成排班，不含考勤信息'),
     'member_field': ('外勤', '在概览中登记本人的外勤'),
@@ -37,7 +39,7 @@ ALL_PERMISSIONS = tuple(PERMISSIONS)
 DEFAULT_PERMISSIONS = ('duty', 'member_field', 'field_confirm')
 DEFAULT_GROUP = 'member'
 ADMIN_DEFAULTS = ALL_PERMISSIONS
-MEMBER_PERMISSIONS = ('duty', 'schedule_list', 'member_field', 'field_confirm')
+MEMBER_PERMISSIONS = ('duty', 'schedule_list', 'member_field', 'field_confirm', 'opinions')
 ADMIN_PERMISSIONS = frozenset(PERMISSIONS) - set(MEMBER_PERMISSIONS)
 TREE = [
     {'id': 'member_area', 'label': '成员端', 'hint': '成员页面的侧栏入口', 'children': [
@@ -45,7 +47,7 @@ TREE = [
             {'id': key, 'label': PERMISSIONS[key][0], 'hint': PERMISSIONS[key][1]}
             for key in ('duty', 'member_field')]},
         *[{'id': key, 'label': PERMISSIONS[key][0], 'hint': PERMISSIONS[key][1]}
-          for key in ('schedule_list', 'field_confirm')]]},
+          for key in ('schedule_list', 'field_confirm', 'opinions')]]},
     {'id': 'admin_area', 'label': '管理端', 'hint': '管理页面的侧栏入口', 'children': [
         {'id': 'overview_group', 'label': PERMISSIONS['overview'][0], 'hint': '出勤统计与排班详情', 'children': [
             {'id': 'overview', 'label': '查看概览', 'hint': PERMISSIONS['overview'][1]},
@@ -56,6 +58,7 @@ TREE = [
         {'id': 'special', 'label': PERMISSIONS['special'][0], 'hint': PERMISSIONS['special'][1]},
         {'id': 'swap', 'label': PERMISSIONS['swap'][0], 'hint': PERMISSIONS['swap'][1]},
         {'id': 'field', 'label': PERMISSIONS['field'][0], 'hint': PERMISSIONS['field'][1]},
+        {'id': 'opinion_manage', 'label': PERMISSIONS['opinion_manage'][0], 'hint': PERMISSIONS['opinion_manage'][1]},
         {'id': 'members', 'label': PERMISSIONS['members'][0], 'hint': PERMISSIONS['members'][1]},
         {'id': 'permission_groups', 'label': PERMISSIONS['permission_groups'][0],
          'hint': PERMISSIONS['permission_groups'][1]},
@@ -157,6 +160,8 @@ def ensure_defaults():
 def _derive(values):
     """Add the page selectors implied by the granted leaves."""
     result = set(values)
+    if 'opinion_manage' in result:
+        result.add('opinions')
     for page, children in DERIVED.items():
         if result & set(children):
             result.add(page)

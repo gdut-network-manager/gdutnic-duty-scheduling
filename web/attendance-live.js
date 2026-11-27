@@ -92,8 +92,8 @@ if (typeof document !== 'undefined') (() => {
     role:admin ? 'admin' : 'member', fetcher:window.fetch.bind(window), now:Date.now,
     setTimer:window.setTimeout.bind(window), clearTimer:window.clearTimeout.bind(window),
     watching:() => !workspace.hidden &&
-      (admin ? !document.getElementById('dailyPage').hidden && window.adminPermissions?.includes('overview')
-        : !document.getElementById('dutyPage').hidden),
+      (admin ? document.getElementById('dailyPage')?.hidden === false && window.adminPermissions?.includes('overview')
+        : document.getElementById('dutyPage')?.hidden === false),
     onAttendance:() => admin ? window.refreshOverviewAttendance?.() : window.refreshMemberAttendance?.(),
     onForbidden:() => admin ? window.refreshAdminPermissions?.() : undefined,
     onExpired:() => window.dispatchEvent(new Event('session-unresponsive')),

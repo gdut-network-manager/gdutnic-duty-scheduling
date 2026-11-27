@@ -26,6 +26,19 @@ _conn: Any = None
 _local = threading.local()
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS opinion_records (
+ id VARCHAR(32) PRIMARY KEY, created_at VARCHAR(40) NOT NULL, author VARCHAR(64) NOT NULL,
+ owner_key VARCHAR(64) NOT NULL, title VARCHAR(250) NOT NULL, description TEXT NOT NULL,
+ url TEXT NOT NULL, revision INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS opinion_chronology ON opinion_records(created_at,id);
+CREATE TABLE IF NOT EXISTS opinion_attachments (
+ id VARCHAR(32) PRIMARY KEY, record_id VARCHAR(32) REFERENCES opinion_records(id),
+ position INTEGER NOT NULL, backend VARCHAR(8) NOT NULL, bucket VARCHAR(255) NOT NULL,
+ object_key VARCHAR(512) NOT NULL, mime VARCHAR(32) NOT NULL, size INTEGER NOT NULL,
+ cleanup_after BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS opinion_record_images ON opinion_attachments(record_id,position);
 CREATE TABLE IF NOT EXISTS push_deliveries (
  id TEXT PRIMARY KEY, period_end TEXT NOT NULL, recipient TEXT NOT NULL,
  state TEXT NOT NULL, updated_at TEXT NOT NULL, error TEXT NOT NULL
@@ -202,6 +215,11 @@ def connect():
                 schema = (ROOT / "sql" / "mysql_schema.sql").read_text(encoding="utf-8")
                 for statement in schema.split(";"):
                     if statement.strip(): conn.execute(statement)
+                width = conn.execute("SELECT CHARACTER_MAXIMUM_LENGTH AS n FROM information_schema.COLUMNS "
+                                     "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='permission_groups' "
+                                     "AND COLUMN_NAME='permissions'").fetchone()['n']
+                if width < 512:
+                    conn.execute("ALTER TABLE permission_groups MODIFY permissions VARCHAR(512) NOT NULL DEFAULT ''")
                 for table, columns in COLUMNS.items():
                     for column, definition in columns.items():
                         if not conn.execute(

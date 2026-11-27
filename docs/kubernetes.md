@@ -207,6 +207,28 @@ upstream 用 `http://duty-scheduling.gdutnic.svc.cluster.local:80`。
 - 外层 Nginx 到 ingress 如果走 HTTPS，需要 `proxy_ssl_server_name on` 并设置 SNI；证书由内部 CA 签发时再配 `proxy_ssl_trusted_certificate`。
 - ingress-nginx 想在自己的日志里看到真实 IP，需要在 controller ConfigMap 里设 `use-forwarded-headers: "true"` 和 `compute-full-forwarded-for: "true"`；应用使用配置的单一客户端 IP 头，不依赖这两项。
 
+### 舆情截图存储
+
+默认 `OPINION_STORAGE=local`，使用 `/app/data/opinion-attachments/`，请启用持久化。若改用 MinIO 或其他 S3 兼容服务，先建**私有** bucket，并让应用 Pod 可以访问 endpoint；不需要向浏览器暴露 bucket。以下为 Helm values 示例：
+
+```yaml
+environment:
+  OPINION_STORAGE: s3
+  OPINION_S3_ENDPOINT: https://minio.example.internal
+  OPINION_S3_BUCKET: duty-private
+  OPINION_S3_REGION: us-east-1
+  OPINION_S3_PREFIX: opinion-attachments
+envFromSecrets:
+  - duty-opinion-storage   # AWS_ACCESS_KEY_ID、AWS_SECRET_ACCESS_KEY
+ingress:
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "32m"
+```
+
+SDK 使用 path-style 寻址；凭据只需对应前缀的 GetObject、PutObject、DeleteObject 权限。单机部署用相同名称的环境变量。外层 Nginx 的 `client_max_body_size` 也须容纳 6 × 5 MiB 加表单开销（例如 `32m`）。
+
+更改 `OPINION_STORAGE` 仅影响新上传：旧附件按索引中的后端、bucket、对象键读写。保留原 PVC，以及仍被引用的 S3 endpoint、bucket 和访问权限；更换到不相通的另一套 S3 服务需单独迁移旧对象。存储不可用不会自动切换后端。移除截图后立即取消站内读取，后台定期回收文件，存储暂不可用时会重试。备份要覆盖数据库索引、数据卷和仍在使用的私有对象前缀，并按同一时间点恢复。
+
 ## 6. 真实客户端 IP（IP 签到/限流）
 
 配置 `clientIpHeader` 后，还需通过 `environment.LOGIN_TRUSTED_PROXIES` 填写应用直连代理的 IP 或 CIDR（多个值用逗号分隔）。只有来自这些地址的请求才能使用该头。未配置 `clientIpHeader` 时，可信代理默认使用 `X-Real-IP`。登录限流、打卡和外勤使用同一来源地址。在最外层 Nginx 上**覆盖写**：

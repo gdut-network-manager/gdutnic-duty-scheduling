@@ -62,6 +62,7 @@ async def _log_rotation_worker():
             log_rotation.prune()
             operation_log.prune()
             table_rotation.prune()
+            await run_in_threadpool(opinion_images.cleanup)
         except Exception as exc:
             print(f'[log] 日志滚动暂时失败：{type(exc).__name__}')
         await asyncio.sleep(300)
@@ -128,7 +129,7 @@ PUBLIC_WEB_ASSETS = frozenset("""
 SHARED_WEB_ASSETS = frozenset("""
     animated-button.js attendance-live.js checkin-window.js idle-session.js
     nav-drawer.js outlined-fields.js schedule.js shift-timeline.js week-board.js
-    workspace.css
+    workspace.css opinions.js opinions.css
 """.split())
 MEMBER_WEB_ASSETS = frozenset("""
     field-confirm.js field-duty.js member-network.js member-schedules.js member.css
@@ -1713,8 +1714,23 @@ async def keycloak_binding_page():
     return FileResponse(WEB / "keycloak-bind.html", headers={"Cache-Control": "no-store"})
 
 
-from server import keycloak
+from server import keycloak, opinion_images, opinions
 app.include_router(keycloak.router)
+app.include_router(opinions.router)
+
+
+@app.get('/workspace/{role}/opinions')
+def opinion_page(role: str, request: Request):
+    if role == 'admin':
+        _require_admin(request)
+        back = '/' + admin_store.path()
+    elif role == 'member':
+        _require_member(request)
+        back = '/'
+    else:
+        raise HTTPException(404, '页面不存在')
+    page = Template((WEB / 'opinions.html').read_text(encoding='utf-8'))
+    return HTMLResponse(page.substitute(role=role, admin=str(role == 'admin').lower(), back=escape(back)), headers=NO_CACHE)
 
 
 @app.get("/api/admin/about")
