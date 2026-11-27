@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>舆情记录 · 网络服务协会</title><link rel="icon" href="/icon/gdutnic.png">
+<script src="/static/theme.js"></script><link rel="stylesheet" href="/static/base.css"><link rel="stylesheet" href="/static/theme.css"><link rel="stylesheet" href="/static/opinions.css">
+</head><body data-admin="$admin" data-role="$role"><main id="workspace" class="ledger">
+<a href="$back">← 返回工作台</a><h1>舆情记录</h1>
+<p>交班台账 · 任选一处登记，无须双填。搜索只包含站内记录。</p>
+<p><a href="https://docs.qq.com/sheet/DSXVPcVVnRkNCSVhL?friendUin=xlMj0WbhkbYFUEB96eYhog%253D%253D&amp;tab=usra18" target="_blank" rel="noopener noreferrer">打开旧版腾讯文档 ↗</a></p>
+<p id="notice" role="status"></p>
+<section id="board" hidden><form id="search" class="tools"><label>搜索标题或描述<input type="search" id="query" maxlength="250"></label><button class="btn tonal">搜索</button><button type="button" class="btn primary" id="new">新增记录</button></form>
+<section id="records" aria-label="团队记录"></section><div class="tools"><button class="btn tonal" id="prev">上一页</button><button class="btn tonal" id="next">下一页</button></div></section>
+<dialog id="editor"><form id="entry"><h2 id="heading">新增记录</h2>
+<label>帖子标题<input id="title" maxlength="250" required></label><label>舆情内容描述<textarea id="description" rows="4" maxlength="8000" required></textarea></label>
+<label>涉事帖子链接<input type="url" id="url" maxlength="2048" placeholder="https://"></label><div id="duplicates" role="status"></div>
+<label>内容截图<input type="file" id="files" accept="image/png,image/jpeg,image/webp" multiple></label>
+<p>链接和截图至少一项。可在此粘贴截图，最多 6 张，每张不超过 5 MiB。</p><div id="previews" class="images"></div>
+<p id="error" role="alert"></p><div class="tools"><button class="btn primary" id="save">保存</button><button class="btn tonal" type="button" id="cancel">取消</button></div>
+</form></dialog>
+<script src="/static/opinions.js"></script><script src="/static/idle-session.js"></script><script src="/static/attendance-live.js"></script>
+</main></body></html>

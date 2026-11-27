@@ -66,11 +66,23 @@ CREATE TABLE IF NOT EXISTS operation_log (
 
 CREATE TABLE IF NOT EXISTS permission_groups (
   id VARCHAR(64) PRIMARY KEY, name VARCHAR(64) NOT NULL UNIQUE,
-  permissions VARCHAR(191) NOT NULL DEFAULT ''
+  permissions VARCHAR(512) NOT NULL DEFAULT ''
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE IF NOT EXISTS push_deliveries (
   id VARCHAR(64) PRIMARY KEY, period_end CHAR(10) NOT NULL, recipient VARCHAR(254) NOT NULL,
   state VARCHAR(16) NOT NULL, updated_at VARCHAR(40) NOT NULL, error TEXT NOT NULL,
   INDEX idx_push_updated(updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE IF NOT EXISTS opinion_records (
+ id CHAR(32) PRIMARY KEY, created_at VARCHAR(40) NOT NULL, author VARCHAR(64) NOT NULL,
+ owner_key VARCHAR(64) NOT NULL, title VARCHAR(250) NOT NULL, description TEXT NOT NULL,
+ url TEXT NOT NULL, revision INT NOT NULL, INDEX opinion_chronology(created_at,id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+CREATE TABLE IF NOT EXISTS opinion_attachments (
+ id CHAR(32) PRIMARY KEY, record_id CHAR(32), position INT NOT NULL, backend VARCHAR(8) NOT NULL,
+ bucket VARCHAR(255) NOT NULL, object_key VARCHAR(512) NOT NULL, mime VARCHAR(32) NOT NULL,
+ size INT NOT NULL, cleanup_after BIGINT NOT NULL, INDEX opinion_record_images(record_id,position),
+ FOREIGN KEY(record_id) REFERENCES opinion_records(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
