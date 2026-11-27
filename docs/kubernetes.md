@@ -354,10 +354,9 @@ kubectl -n gdutnic label secret duty-scheduling-secrets app.kubernetes.io/manage
 | `GITHUB_REPO` / `GITHUB_TOKEN` | GitHub 镜像；未配置则跳过 | 否 |
 | `COSIGN_PRIVATE_KEY` / `COSIGN_PASSWORD` | cosign 签名；未配置则跳过 | 否 |
 | `FORCE_REBUILD` | `true` 时即使镜像已存在也重建 | 否 |
-| `KUBECONFIG_DATA` | base64 编码的 kubeconfig；未配置则跳过部署 | 否 |
-| `VALUES_BASE64` | base64 编码的部署 values（见下）；未配置则跳过部署 | 否 |
+| `VALUES_BASE64` | base64 编码的生产部署 values（见下）；缺失时部署失败 | 部署必需 |
 
-`DEPLOY_NAMESPACE`、`DEPLOY_RELEASE`、`DEPLOY_TIMEOUT` 可在 `.gitlab-ci.yml` 的 `helm-deploy.variables` 里改，默认 `gdutnic` / `duty-scheduling` / `10m`。
+生产流水线的 `DEPLOY_NAMESPACE`、`DEPLOY_RELEASE`、`DEPLOY_TIMEOUT` 默认是 `nic-attendance` / `duty-scheduling` / `10m`。
 
 ### 自动部署
 
@@ -367,7 +366,8 @@ kubectl -n gdutnic label secret duty-scheduling-secrets app.kubernetes.io/manage
 helm upgrade --install duty-scheduling \
   oci://${HARBORHOST}/gdutnic-duty-scheduling/duty-scheduling-helm \
   --version 0.1.<pipeline-id> \
-  -n gdutnic \
+  --kube-context andyzhang32767/gdutnic-duty-scheduling:gdutnic-duty-scheduling-gitlab-agent \
+  -n nic-attendance \
   --values custom.yaml \
   --set image.tag=<短SHA> \
   --atomic --timeout 10m
@@ -375,12 +375,7 @@ helm upgrade --install duty-scheduling \
 
 排查失败时可以在 GitLab 里把 `HELM_DEBUG` 设为 `"true"` 重跑 job，`helm` 会额外打印 USER-SUPPLIED VALUES 和渲染后的 MANIFEST。这个开关默认关闭，因为日志会暴露敏感内容：`VALUES_BASE64` 里的明文密码、`secrets.create=true` 时 Secret 的 base64 data 都会永久留在 job 日志里。用完记得改回 `"false"`，敏感值改用 `secrets.create=false` 引用已有 Secret。
 
-准备 `KUBECONFIG_DATA`：
-
-```bash
-base64 -w0 ~/.kube/config > kubeconfig.b64
-# 把 kubeconfig.b64 的内容粘到 GitLab 变量 KUBECONFIG_DATA
-```
+`helm-deploy` 使用 GitLab 为 `production` 作业注入的 Agent kubeconfig，不再使用 `KUBECONFIG_DATA`。若 Agent 不可用则发布失败，不回退旧凭据。要单独复验连接和权限，在受保护的 `master` 上新建流水线并设置 `KAS_VERIFY_ONLY=true`，只会运行 `kas-verify`。两个作业使用同一 context 和 Kubernetes HTTP 代理入口。
 
 准备 `VALUES_BASE64`，内容就是部署用的 values 文件，例如：
 
