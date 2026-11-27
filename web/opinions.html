@@ -1,20 +1,53 @@
-<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>舆情记录 · 网络服务协会</title><link rel="icon" href="/icon/gdutnic.png">
-<script src="/static/theme.js"></script><link rel="stylesheet" href="/static/base.css"><link rel="stylesheet" href="/static/theme.css"><link rel="stylesheet" href="/static/opinions.css">
-</head><body data-admin="$admin" data-role="$role"><main id="workspace" class="ledger">
-<a href="$back">← 返回工作台</a><h1>舆情记录</h1>
-<p>交班台账 · 任选一处登记，无须双填。搜索只包含站内记录。</p>
-<p><a href="https://docs.qq.com/sheet/DSXVPcVVnRkNCSVhL?friendUin=xlMj0WbhkbYFUEB96eYhog%253D%253D&amp;tab=usra18" target="_blank" rel="noopener noreferrer">打开旧版腾讯文档 ↗</a></p>
-<p id="notice" role="status"></p>
-<section id="board" hidden><form id="search" class="tools"><label>搜索标题或描述<input type="search" id="query" maxlength="250"></label><button class="btn tonal">搜索</button><button type="button" class="btn primary" id="new">新增记录</button></form>
-<section id="records" aria-label="团队记录"></section><div class="tools"><button class="btn tonal" id="prev">上一页</button><button class="btn tonal" id="next">下一页</button></div></section>
-<dialog id="editor"><form id="entry"><h2 id="heading">新增记录</h2>
-<label>帖子标题<input id="title" maxlength="250" required></label><label>舆情内容描述<textarea id="description" rows="4" maxlength="8000" required></textarea></label>
-<label>涉事帖子链接<input type="url" id="url" maxlength="2048" placeholder="https://"></label><div id="duplicates" role="status"></div>
-<label>内容截图<input type="file" id="files" accept="image/png,image/jpeg,image/webp" multiple></label>
-<p>链接和截图至少一项。可在此粘贴截图，最多 6 张，每张不超过 5 MiB。</p><div id="previews" class="images"></div>
-<p id="error" role="alert"></p><div class="tools"><button class="btn primary" id="save">保存</button><button class="btn tonal" type="button" id="cancel">取消</button></div>
-</form></dialog>
-<script src="/static/opinions.js"></script><script src="/static/idle-session.js"></script><script src="/static/attendance-live.js"></script>
-</main></body></html>
+<section id="opinionsPage" hidden aria-labelledby="opinionPageTitle">
+  <header class="hero">
+    <div><h1 id="opinionPageTitle" data-icon="clipboard-text-outline">舆情记录</h1>
+      <p>在这里登记校园网相关帖子，供下一班查看。站内台账与旧表任选一处登记即可。</p></div>
+    <a class="btn tonal" data-icon="open-in-new" href="https://docs.qq.com/sheet/DSXVPcVVnRkNCSVhL?friendUin=xlMj0WbhkbYFUEB96eYhog%253D%253D&amp;tab=usra18" target="_blank" rel="noopener noreferrer">打开旧版腾讯文档</a>
+  </header>
+
+  <p class="empty" data-part="notice" role="status" hidden></p>
+  <div data-part="board" hidden>
+    <div class="section-head"><h2>交班台账</h2><button class="btn primary" type="button" data-part="new" data-icon="plus">新增记录</button></div>
+    <form class="opinion-search" data-part="search" role="search">
+      <label>搜索站内标题或描述<input type="search" data-part="query" maxlength="250"></label>
+      <button class="btn tonal" data-icon="magnify">搜索</button>
+    </form>
+    <section data-part="records" aria-label="交班记录（按登记时间倒序）"></section>
+    <div class="opinion-pages" data-part="pages" hidden>
+      <button class="btn tonal icon-btn" data-part="prev" data-icon="chevron-left" aria-label="上一页"></button>
+      <span data-part="page" aria-live="polite"></span>
+      <button class="btn tonal icon-btn" data-part="next" data-icon="chevron-right" aria-label="下一页"></button>
+    </div>
+  </div>
+
+  <dialog data-part="editor" aria-labelledby="opinionEditorTitle">
+    <form data-part="entry">
+      <div class="section-head"><h2 id="opinionEditorTitle" data-part="heading">新增记录</h2>
+        <button type="button" data-part="cancel" class="btn tonal icon-btn" data-icon="close" aria-label="关闭"></button></div>
+      <label>帖子标题<input data-part="title" required maxlength="250"></label>
+      <label>舆情内容描述<textarea data-part="description" rows="4" required maxlength="8000"></textarea></label>
+      <label>涉事帖子链接<input data-part="url" type="url" maxlength="2048" placeholder="https://"></label>
+      <div class="opinion-message" data-part="duplicates" role="status"></div>
+      <div class="opinion-upload">
+        <div class="opinion-row"><strong>内容截图</strong><span data-part="count">0 / 6</span></div>
+        <p>链接和截图至少提供一项。可直接粘贴截图，支持 PNG、JPEG、WebP，每张最多 5 MiB。</p>
+        <button type="button" class="btn tonal" data-part="choose" data-icon="file-upload-outline">选择截图</button>
+        <input type="file" data-part="files" accept="image/png,image/jpeg,image/webp" multiple hidden>
+        <div class="opinion-images" data-part="previews"></div>
+      </div>
+      <p class="opinion-error" data-part="error" role="alert"></p>
+      <footer class="opinion-actions"><button class="btn primary" data-part="save" data-icon="content-save-outline">保存记录</button></footer>
+    </form>
+  </dialog>
+</section>
+<dialog id="deleteConfirmDialog" class="delete-confirm-card" role="alertdialog" aria-labelledby="deleteConfirmTitle" aria-describedby="deleteConfirmBody">
+  <form id="deleteConfirmForm">
+    <h2 id="deleteConfirmTitle">确认删除</h2>
+    <p id="deleteConfirmBody"></p>
+    <p id="deleteConfirmStatus" role="alert"></p>
+    <div class="delete-confirm-actions">
+      <button type="button" id="cancelDeleteConfirm" class="btn tonal" data-icon="close" autofocus>取消</button>
+      <button type="submit" class="btn danger" data-icon="delete-outline">确认删除</button>
+    </div>
+  </form>
+</dialog>

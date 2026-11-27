@@ -1,6 +1,10 @@
 // Member-side field duty (外勤) registration for the current month.
 // Field registration shares the member overview with attendance.
 function showMemberPage(page) {
+  $('opinionsPage').hidden = page !== 'opinions';
+  $('opinionsTab').classList.toggle('active', page === 'opinions');
+  document.querySelector('.member-hero').hidden = page === 'opinions';
+  $('memberNoAccess').hidden = true;
   if ($('scheduleListPage')) $('scheduleListPage').hidden = page !== 'scheduleList';
   if ($('scheduleListTab')) $('scheduleListTab').classList.toggle('active', page === 'scheduleList');
   $('dutyPage').hidden = page !== 'duty';

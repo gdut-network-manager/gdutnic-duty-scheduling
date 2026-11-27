@@ -1193,7 +1193,6 @@ h2[data-icon]::before, h3[data-icon]::before { color: var(--md-primary); }
 [data-icon="calendar-clock-outline"] { --component-icon: url("/icon/components/calendar-clock-outline.svg"); }
 [data-icon="calendar-remove-outline"] { --component-icon: url("/icon/components/calendar-remove-outline.svg"); }
 [data-icon="chart-box-outline"] { --component-icon: url("/icon/components/chart-box-outline.svg"); }
-[data-icon="clipboard-text-outline"] { --component-icon: url("/icon/components/clipboard-text-outline.svg"); }
 [data-icon="clock-alert-outline"] { --component-icon: url("/icon/components/clock-alert-outline.svg"); }
 [data-icon="clock-outline"] { --component-icon: url("/icon/components/clock-outline.svg"); }
 [data-icon="email-outline"] { --component-icon: url("/icon/components/email-outline.svg"); }
@@ -1202,9 +1201,6 @@ h2[data-icon]::before, h3[data-icon]::before { color: var(--md-primary); }
 [data-icon="download"] { --component-icon: url("/icon/components/download.svg"); }
 [data-icon="lock-outline"] { --component-icon: url("/icon/components/lock-outline.svg"); }
 [data-icon="lock-reset"] { --component-icon: url("/icon/components/lock-reset.svg"); }
-[data-icon="magnify"] { --component-icon: url("/icon/components/magnify.svg"); }
-[data-icon="pencil-outline"] { --component-icon: url("/icon/components/pencil-outline.svg"); }
-[data-icon="plus"] { --component-icon: url("/icon/components/plus.svg"); }
 [data-icon="shield-account-outline"] { --component-icon: url("/icon/components/shield-account-outline.svg"); }
 [data-icon="swap-horizontal"] { --component-icon: url("/icon/components/swap-horizontal.svg"); }
 [data-icon="tune-variant"] { --component-icon: url("/icon/components/tune-variant.svg"); }
@@ -1221,7 +1217,6 @@ h2[data-icon]::before, h3[data-icon]::before { color: var(--md-primary); }
 
 [data-icon="file-download-outline"] { --component-icon: url("/icon/components/file-download-outline.svg"); }
 
-[data-icon="file-upload-outline"] { --component-icon: url("/icon/components/file-upload-outline.svg"); }
 
 [data-icon="check-circle-outline"] { --component-icon: url("/icon/components/check-circle-outline.svg"); }
 

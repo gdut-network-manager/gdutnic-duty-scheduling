@@ -319,6 +319,11 @@
 [data-icon="refresh"] { --component-icon: url("/icon/components/refresh.svg"); }
 
 [data-icon="open-in-new"] { --component-icon:url("/icon/components/open-in-new.svg"); }
+[data-icon="clipboard-text-outline"] { --component-icon: url("/icon/components/clipboard-text-outline.svg"); }
+[data-icon="magnify"] { --component-icon: url("/icon/components/magnify.svg"); }
+[data-icon="pencil-outline"] { --component-icon: url("/icon/components/pencil-outline.svg"); }
+[data-icon="plus"] { --component-icon: url("/icon/components/plus.svg"); }
+[data-icon="file-upload-outline"] { --component-icon: url("/icon/components/file-upload-outline.svg"); }
 
 .ga-brand { gap: 6px; }
 .ga-brand h1 { white-space: nowrap; }

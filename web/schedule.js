@@ -195,7 +195,9 @@ async function refreshMemberCheckinState() {
         (previousAccess.checkin !== state.network_access.checkin || previousAccess.field !== state.network_access.field)) {
       window.dispatchEvent(new Event('network-access-change'));
     }
-    if (pageChanged && $('dutyPage').hidden) await loadCurrentMemberPage();
+    const ledgerAccessChanged = $('opinionsTab').classList.contains('active') &&
+      previousPermissions !== [...window.memberPermissions].sort().join(',');
+    if ((pageChanged || ledgerAccessChanged) && $('dutyPage').hidden) await loadCurrentMemberPage();
     if ((previousDay !== today() || wasDutyHidden) && !$('dutyPage').hidden) await load();
     else updateCheckInButtons();
     if (previousPermissions !== [...window.memberPermissions].sort().join(',') && !$('dutyPage').hidden && typeof loadFieldDuty === 'function') await loadFieldDuty();
@@ -301,18 +303,22 @@ function applyMemberPermissions(granted) {
   // without both, the first remaining page becomes the landing page.
   const pages = {duty: ['dutyTab', 'dutyPage', ['duty', 'member_field']],
     scheduleList: ['scheduleListTab', 'scheduleListPage', ['schedule_list']],
-    confirm: ['fieldConfirmTab', 'fieldConfirmPage', ['field_confirm']]};
+    confirm: ['fieldConfirmTab', 'fieldConfirmPage', ['field_confirm']],
+    opinions: ['opinionsTab', 'opinionsPage', ['opinions']]};
   const previous = Object.keys(pages).find(key => $(pages[key][0])?.classList.contains('active'));
-  let selected = previous && canOpen(pages[previous][2]) ? previous : undefined;
+  // The ledger always opens: users without a grant still need the legacy document link.
+  let selected = previous === 'opinions' || (previous && canOpen(pages[previous][2])) ? previous : undefined;
   selected ||= Object.keys(pages).find(key => canOpen(pages[key][2]));
   for (const [key, [tab, page, permission]] of Object.entries(pages)) {
-    if ($(tab)) { $(tab).hidden = !canOpen(permission); $(tab).classList.toggle('active', key === selected); }
+    if ($(tab)) { $(tab).hidden = key !== 'opinions' && !canOpen(permission); $(tab).classList.toggle('active', key === selected); }
     if ($(page)) $(page).hidden = key !== selected;
   }
+  document.querySelector('.member-hero').hidden = selected === 'opinions';
   if ($('memberNoAccess')) $('memberNoAccess').hidden = !!selected;
   return selected !== previous;
 }
 async function loadCurrentMemberPage() {
+  if ($('opinionsTab').classList.contains('active')) { $('opinionsTab').click(); return; }
   if ($('scheduleListTab')?.classList.contains('active') && typeof loadMemberSchedules === 'function') { await loadMemberSchedules(); return; }
   if ($('dutyTab')?.classList.contains('active')) {
     await load();

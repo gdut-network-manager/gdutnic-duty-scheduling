@@ -1,7 +1,9 @@
 (() => {
   'use strict';
-  const $ = id => document.getElementById(id);
-  const api = `/api/${document.body.dataset.role}/opinions`;
+  const page = document.getElementById('opinionsPage');
+  const $ = part => page.querySelector(`[data-part="${part}"]`);
+  const admin = document.body.dataset.admin === 'true';
+  const api = `/api/${admin ? 'admin' : 'member'}/opinions`;
   let offset = 0, query = '', record = new URL(location.href).searchParams.get('record') || '';
   let current, pictures = [], generation = 0, saving = false;
 
@@ -10,9 +12,9 @@
     node.textContent = text;
     return node;
   }
-  function button(text, action) {
+  function button(text, action, icon, style = 'tonal') {
     const node = element('button', text);
-    node.type = 'button'; node.className = 'btn tonal'; node.onclick = action;
+    node.type = 'button'; node.className = `btn ${style}`; node.onclick = action; node.dataset.icon = icon;
     return node;
   }
   function link(text, href) {
@@ -28,9 +30,11 @@
 
   async function request(path, options = {}) {
     const res = await fetch(api + path, {...options, headers: {'X-Opinion-Request': '1'}, cache: 'no-store'});
-    if (res.status === 401) { location.href = document.querySelector('#workspace > a').href; throw Error('请重新登录'); }
+    if (res.status === 401) { location.reload(); throw Error('请重新登录'); }
     if (res.status === 403 && !options.method) {
       $('board').hidden = true; $('records').replaceChildren(); $('editor').close();
+      notice('当前账号没有舆情登记权限，可继续使用上方的旧版腾讯文档。');
+      throw Error($('notice').textContent);
     }
     if (!res.ok) {
       const json = await res.json().catch(() => ({}));
@@ -40,21 +44,32 @@
   }
   function card(item, manage) {
     const node = element('article');
-    const desc = element('p', item.description); desc.className = 'description';
-    node.append(element('h2', item.title), element('small', `${item.created_at} · 登记人：${item.author}`), desc);
-    if (item.url) node.append(link('打开原帖 ↗', item.url));
-    const gallery = element('p'); gallery.className = 'images';
+    node.className = 'card opinion-record';
+    const desc = element('p', item.description); desc.className = 'opinion-description';
+    const meta = element('div'); meta.className = 'opinion-meta';
+    const time = element('time', item.created_at.slice(0, 16).replace('T', ' '));
+    time.dateTime = item.created_at;
+    meta.append(time, element('span', `登记人：${item.author}`));
+    node.append(element('h3', item.title), meta, desc);
+    const gallery = element('div'); gallery.className = 'opinion-images';
     for (const id of item.images) {
       const src = imageUrl(id), full = link('', src); full.append(image(src)); gallery.append(full);
     }
-    const actions = element('div'); actions.className = 'tools';
-    if (item.editable) actions.append(button('编辑', () => edit(item)));
-    if (manage) actions.append(button('删除', async () => {
-      if (!confirm(`删除「${item.title}」及其截图？此操作不可撤销。`)) return;
-      try { await request(`/${item.id}?revision=${item.revision}`, {method: 'DELETE'}); await load(); }
-      catch (err) { $('notice').textContent = err.message; }
-    }));
+    const actions = element('div'); actions.className = 'opinion-actions';
+    if (item.url) {
+      const source = link('打开原帖', item.url); source.className = 'btn tonal'; source.dataset.icon = 'open-in-new';
+      actions.append(source);
+    }
+    if (item.editable) actions.append(button('编辑', () => edit(item), 'pencil-outline', 'ghost'));
+    if (manage) actions.append(button('删除', () => openDeleteConfirm({
+      title: '删除舆情记录', body: `删除「${item.title}」及其截图？此操作不可撤销。`,
+      submit: () => request(`/${item.id}?revision=${item.revision}`, {method: 'DELETE'}), onDone: load,
+    }), 'delete-outline', 'ghost'));
     node.append(gallery, actions); return node;
+  }
+  function notice(text) {
+    $('notice').hidden = !text;
+    $('notice').textContent = text;
   }
   async function load() {
     const token = ++generation;
@@ -64,18 +79,32 @@
       const page = await request(`?${params}`);
       if (token !== generation) return;
       $('board').hidden = false;
-      $('notice').textContent = page.records.length ? '' : '暂无符合条件的站内记录。';
+      notice('');
       $('records').replaceChildren(...page.records.map(item => card(item, page.manage)));
+      if (!page.records.length) {
+        const empty = element('div'); empty.className = 'empty';
+        const filtered = record || query;
+        empty.append(element('h2', filtered ? '没有找到记录' : '还没有交班记录'),
+          element('p', filtered ? '试试其他关键词，或清空搜索查看全部记录。' : '点击「新增记录」，留下第一条帖子或截图。'));
+        $('records').append(empty);
+      }
+      $('pages').hidden = !offset && !page.more;
+      $('page').textContent = `第 ${Math.floor(offset / 25) + 1} 页`;
       $('prev').disabled = offset === 0; $('next').disabled = !page.more;
-    } catch (err) { if (token === generation) $('notice').textContent = err.message; }
+    } catch (err) { if (token === generation) notice(err.message); }
   }
   function previews() {
-    $('previews').replaceChildren(...pictures.map(pic => {
-      const node = element('div'); node.append(image(pic.src), button('移除', () => {
+    $('count').textContent = `${pictures.length} / 6`;
+    $('choose').disabled = pictures.length >= 6;
+    $('previews').replaceChildren(...pictures.map((pic, index) => {
+      const node = element('div'); node.className = 'opinion-preview';
+      const remove = button('', () => {
         pictures = pictures.filter(x => x !== pic);
         if (pic.file) URL.revokeObjectURL(pic.src);
         previews();
-      })); return node;
+      }, 'close', 'tonal icon-btn');
+      remove.setAttribute('aria-label', `移除第 ${index + 1} 张截图`);
+      node.append(image(pic.src), remove); return node;
     }));
   }
   function edit(item) {
@@ -104,12 +133,13 @@
     const matches = page.records.filter(r => r.id !== entry.id);
     if (matches.length) {
       $('duplicates').textContent = '同一链接已有登记：';
-      for (const row of matches) $('duplicates').append(link(row.title, `?record=${row.id}`), ' ');
+      for (const row of matches) $('duplicates').append(link(row.title, `?view=opinions&record=${row.id}`), ' ');
     }
     return matches;
   }
   $('url').onblur = () => duplicates().catch(err => { $('error').textContent = err.message; });
   $('files').onchange = () => { add(Array.from($('files').files)); $('files').value = ''; };
+  $('choose').onclick = () => $('files').click();
   $('editor').onpaste = event => {
     const files = Array.from(event.clipboardData.files);
     if (files.length) { event.preventDefault(); add(files); }
@@ -131,7 +161,7 @@
       await request(`/${current.id}?revision=${current.revision}`, {method: 'PUT', body: form});
       if (!current.revision) {
         record = ''; query = ''; offset = 0; $('query').value = '';
-        history.replaceState(null, '', location.pathname);
+        history.replaceState(null, '', '?view=opinions');
       }
       $('editor').close(); await load();
     } catch (err) { $('error').textContent = err.message; }
@@ -140,9 +170,21 @@
   $('cancel').onclick = () => $('editor').close(); $('new').onclick = () => edit(null);
   $('search').onsubmit = event => {
     event.preventDefault(); record = ''; offset = 0; query = $('query').value.trim();
-    history.replaceState(null, '', location.pathname); load();
+    history.replaceState(null, '', '?view=opinions'); load();
   };
   $('prev').onclick = () => { offset = Math.max(0, offset - 25); load(); };
   $('next').onclick = () => { offset += 25; load(); };
-  load();
+  const tab = document.getElementById('opinionsTab');
+  tab.onclick = () => {
+    if (admin) showPage('opinions'); else showMemberPage('opinions');
+    if (!record) history.replaceState(null, '', '?view=opinions');
+    if ($('board').hidden) notice('正在加载交班记录…');
+    load();
+  };
+  new MutationObserver(() => {
+    if (page.hidden && new URL(location.href).searchParams.get('view') === 'opinions') {
+      record = ''; history.replaceState(null, '', location.pathname);
+    }
+  }).observe(page, {attributes: true, attributeFilter: ['hidden']});
+  if (new URL(location.href).searchParams.get('view') === 'opinions' && page.hidden) tab.click();
 })();

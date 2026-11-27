@@ -12,7 +12,7 @@ from pathlib import Path
 from string import Template
 from threading import BoundedSemaphore
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response, FileResponse, HTMLResponse, JSONResponse, RedirectResponse
@@ -129,13 +129,13 @@ PUBLIC_WEB_ASSETS = frozenset("""
 SHARED_WEB_ASSETS = frozenset("""
     animated-button.js attendance-live.js checkin-window.js idle-session.js
     nav-drawer.js outlined-fields.js schedule.js shift-timeline.js week-board.js
-    workspace.css opinions.js opinions.css
+    workspace.css opinions.js opinions.css delete-confirm.js
 """.split())
 MEMBER_WEB_ASSETS = frozenset("""
     field-confirm.js field-duty.js member-network.js member-schedules.js member.css
 """.split())
 ADMIN_WEB_ASSETS = frozenset("""
-    about.js admin.css checkin-access.js data-admin.js delete-confirm.js field-admin.js
+    about.js admin.css checkin-access.js data-admin.js field-admin.js
     logs.js md-select.js member-student-csv.js members.js overview.js
     permission-groups.js permission-tree.js push-layout.js push.js range-clear.js
     search-bar.js settings-save-all.js settings.js special.js sso-settings.js
@@ -269,6 +269,12 @@ async def favicon():
     return FileResponse(path, media_type="image/png")
 
 
+def _workspace_page(filename):
+    shell = (WEB / filename).read_text(encoding='utf-8')
+    ledger = (WEB / 'opinions.html').read_text(encoding='utf-8')
+    return HTMLResponse(shell.replace('<!-- opinions-page -->', ledger), headers=NO_CACHE)
+
+
 @app.get("/")
 def index(request: Request):
     if not admin_store.has_user():
@@ -277,7 +283,7 @@ def index(request: Request):
         _require_member(request)
     except HTTPException:
         return _login_page(request)
-    return FileResponse(WEB / "index.html", headers=NO_CACHE)
+    return _workspace_page('index.html')
 
 
 @app.get("/healthz")
@@ -1729,8 +1735,10 @@ def opinion_page(role: str, request: Request):
         back = '/'
     else:
         raise HTTPException(404, '页面不存在')
-    page = Template((WEB / 'opinions.html').read_text(encoding='utf-8'))
-    return HTMLResponse(page.substitute(role=role, admin=str(role == 'admin').lower(), back=escape(back)), headers=NO_CACHE)
+    params = {'view': 'opinions'}
+    if request.query_params.get('record'):
+        params['record'] = request.query_params['record']
+    return RedirectResponse(f'{back}?{urlencode(params)}', status_code=302, headers=NO_CACHE)
 
 
 @app.get("/api/admin/about")
@@ -1750,7 +1758,7 @@ def admin_page(slug: str, request: Request):
         raise HTTPException(status_code=404, detail="页面不存在")
     request.session["admin_gate"] = slug
     if _admin_ok(request):
-        return FileResponse(WEB / "admin.html", headers=NO_CACHE)
+        return _workspace_page('admin.html')
     return _login_page(request, slug)
 
 
