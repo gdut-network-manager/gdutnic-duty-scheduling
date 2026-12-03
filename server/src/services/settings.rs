@@ -2,7 +2,7 @@ use crate::db::DbPool;
 use super::checkin_location::LocationSettings;
 use crate::error::{AppError, AppResult};
 use arc_swap::ArcSwap;
-use chrono::{DateTime, Duration, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc};
 use chrono_tz::Asia::Shanghai;
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
@@ -24,10 +24,10 @@ pub struct DutySettings {
 }
 
 fn default_early() -> i64 {
-    15
+    10
 }
 fn default_late() -> i64 {
-    10
+    15
 }
 fn default_absent() -> i64 {
     30
@@ -36,11 +36,22 @@ fn default_absent() -> i64 {
 impl Default for DutySettings {
     fn default() -> Self {
         Self {
-            early_minutes: 15,
-            late_minutes: 10,
+            early_minutes: 10,
+            late_minutes: 15,
             absent_minutes: 30,
         }
     }
+}
+
+fn parse_json_i64(v: Option<&Value>) -> Option<i64> {
+    let val = v?;
+    if let Some(i) = val.as_i64() {
+        return Some(i);
+    }
+    if let Some(s) = val.as_str() {
+        return s.trim().parse::<i64>().ok();
+    }
+    None
 }
 
 pub async fn load_duty_settings(db: &DbPool) -> DutySettings {
@@ -57,19 +68,13 @@ pub async fn save_duty_settings(
     cache: &ArcSwap<DutySettings>,
     body: &Value,
 ) -> AppResult<DutySettings> {
-    let early = body
-        .get("early_minutes")
-        .and_then(Value::as_i64)
+    let early = parse_json_i64(body.get("early_minutes"))
         .ok_or_else(|| AppError::bad_request("请填写提前签到分钟数"))?;
-    let late = body
-        .get("late_minutes")
-        .and_then(Value::as_i64)
+    let late = parse_json_i64(body.get("late_minutes"))
         .ok_or_else(|| AppError::bad_request("请填写迟到分钟数"))?;
-    let absent = body
-        .get("absent_minutes")
-        .and_then(Value::as_i64)
+    let absent = parse_json_i64(body.get("absent_minutes"))
         .ok_or_else(|| AppError::bad_request("请填写旷班分钟数"))?;
-    if !(0..=180).contains(&early) || !(0..=180).contains(&late) || !(1..=360).contains(&absent) {
+    if !(0..=120).contains(&early) || !(0..=240).contains(&late) || !(1..=480).contains(&absent) {
         return Err(AppError::bad_request("分钟数超出合理范围"));
     }
     if absent <= late {
@@ -130,27 +135,46 @@ impl SystemClockState {
         self.now_shanghai().format("%Y-%m-%d").to_string()
     }
 
+    /// ISO-8601 timestamp with explicit `+08:00` offset matching Python `now.isoformat(timespec='seconds')`.
     pub fn now_iso(&self) -> String {
-        self.now_shanghai().format("%Y-%m-%d %H:%M:%S").to_string()
+        self.now_shanghai().format("%Y-%m-%dT%H:%M:%S+08:00").to_string()
     }
 
+    /// Exact `system_clock.public()` JSON shape expected by `web/schedule.js` and `web/settings.js`.
     pub fn public_json(&self) -> Value {
         let now = self.now_shanghai();
         json!({
-            "mode": self.mode,
-            "now": now.format("%Y-%m-%dT%H:%M:%S").to_string(),
-            "today": now.format("%Y-%m-%d").to_string(),
-            "time": now.format("%H:%M:%S").to_string(),
-            "timestamp": now.timestamp(),
-            "offset_seconds": if self.mode == "manual" { self.offset_seconds } else { 0.0 },
+            "automatic": self.mode != "manual",
+            "current": now.format("%Y-%m-%dT%H:%M:%S+08:00").to_string(),
+            "date": now.format("%Y-%m-%d").to_string(),
+            "hour": now.hour(),
+            "minute": now.minute(),
         })
     }
 }
 
 pub async fn load_system_clock(db: &DbPool) -> SystemClockState {
     if let Ok(Some(raw)) = db.get_setting("system_clock").await {
-        if let Ok(st) = serde_json::from_str::<SystemClockState>(&raw) {
-            return st;
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            // Support both Rust format (`mode`) and Python format (`automatic`, `offset`)
+            if let Some(auto) = val.get("automatic").and_then(Value::as_bool) {
+                if !auto {
+                    let offset = val
+                        .get("offset")
+                        .or_else(|| val.get("offset_seconds"))
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0);
+                    return SystemClockState {
+                        mode: "manual".to_string(),
+                        offset_seconds: offset,
+                        ..Default::default()
+                    };
+                }
+                return SystemClockState::default();
+            }
+            if let Ok(st) = serde_json::from_value::<SystemClockState>(val) {
+                return st;
+            }
         }
     }
     SystemClockState::default()
@@ -161,33 +185,49 @@ pub async fn save_system_clock(
     cache: &ArcSwap<SystemClockState>,
     body: &Value,
 ) -> AppResult<SystemClockState> {
-    let mode = body
-        .get("mode")
-        .and_then(Value::as_str)
-        .unwrap_or("auto")
-        .trim()
-        .to_lowercase();
-    let state = if mode == "manual" {
-        let raw_time = body
-            .get("time")
-            .or_else(|| body.get("now"))
-            .or_else(|| body.get("manual_time"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| AppError::bad_request("请填写手动时间"))?
-            .trim();
-        let parsed = parse_shanghai_datetime(raw_time)?;
+    let automatic = if let Some(a) = body.get("automatic").and_then(Value::as_bool) {
+        a
+    } else if let Some(m) = body.get("mode").and_then(Value::as_str) {
+        m.trim().eq_ignore_ascii_case("auto")
+    } else {
+        true
+    };
+
+    let state = if !automatic {
         let real = Utc::now().with_timezone(&Shanghai);
+        let parsed = if let Some(date_s) = body.get("date").and_then(Value::as_str) {
+            let d = NaiveDate::parse_from_str(date_s.trim(), "%Y-%m-%d")
+                .map_err(|_| AppError::bad_request("日期格式应为 YYYY-MM-DD"))?;
+            let h = parse_json_i64(body.get("hour")).unwrap_or(real.hour() as i64);
+            let m = parse_json_i64(body.get("minute")).unwrap_or(real.minute() as i64);
+            if !(0..=23).contains(&h) || !(0..=59).contains(&m) {
+                return Err(AppError::bad_request("时分超出范围"));
+            }
+            let t = NaiveTime::from_hms_opt(h as u32, m as u32, 0)
+                .ok_or_else(|| AppError::bad_request("无效时间"))?;
+            Shanghai
+                .from_local_datetime(&NaiveDateTime::new(d, t))
+                .earliest()
+                .ok_or_else(|| AppError::bad_request("无效时间"))?
+        } else {
+            let raw_time = body
+                .get("time")
+                .or_else(|| body.get("now"))
+                .or_else(|| body.get("manual_time"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| AppError::bad_request("请填写手动时间"))?
+                .trim();
+            parse_shanghai_datetime(raw_time)?
+        };
         let offset = (parsed.timestamp() - real.timestamp()) as f64;
         SystemClockState {
             mode: "manual".to_string(),
             offset_seconds: offset,
-            manual_set_at: real.format("%Y-%m-%d %H:%M:%S").to_string(),
-            manual_target: parsed.format("%Y-%m-%d %H:%M:%S").to_string(),
+            manual_set_at: real.format("%Y-%m-%dT%H:%M:%S+08:00").to_string(),
+            manual_target: parsed.format("%Y-%m-%dT%H:%M:%S+08:00").to_string(),
         }
-    } else if mode == "auto" {
-        SystemClockState::default()
     } else {
-        return Err(AppError::bad_request("时间模式必须为 auto 或 manual"));
+        SystemClockState::default()
     };
     let raw = serde_json::to_string(&state).map_err(|e| AppError::internal(e.to_string()))?;
     db.upsert_setting("system_clock", &raw).await?;
@@ -218,7 +258,7 @@ pub enum AccessEntry {
 
 #[derive(Debug, Clone)]
 pub struct ParsedAccessRule {
-    pub mode: String, // "allow" | "exclude"
+    pub mode: String,
     pub entries_text: String,
     pub parsed: Vec<AccessEntry>,
 }
@@ -302,10 +342,7 @@ fn parse_access_rule(label: &str, rule: &Value) -> AppResult<ParsedAccessRule> {
         .filter(|m| *m == "allow" || *m == "exclude")
         .ok_or_else(|| AppError::bad_request(format!("{label}请选择允许或排除")))?
         .to_string();
-    let entries = rule
-        .get("entries")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let entries = rule.get("entries").and_then(Value::as_str).unwrap_or("");
     if entries.len() > 20000 {
         return Err(AppError::bad_request(format!("{label}地址列表格式错误或过长")));
     }
@@ -388,7 +425,7 @@ pub async fn save_checkin_access(
 
 // ======================== SSO Settings ========================
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SsoSettings {
     #[serde(default)]
     pub enabled: bool,
@@ -396,29 +433,73 @@ pub struct SsoSettings {
     pub issuer: String,
     #[serde(default)]
     pub client_id: String,
-    #[serde(default)]
+    #[serde(default = "default_client_type")]
+    pub client_type: String, // "public" | "confidential"
+    #[serde(default, alias = "secret")]
     pub client_secret: String,
     #[serde(default)]
     pub redirect_uri: String,
-    #[serde(default = "default_username_claim")]
+    #[serde(default = "default_username_claim", alias = "claim")]
     pub username_claim: String,
 }
 
+fn default_client_type() -> String {
+    "public".to_string()
+}
 fn default_username_claim() -> String {
     "preferred_username".to_string()
 }
 
+impl Default for SsoSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            issuer: String::new(),
+            client_id: String::new(),
+            client_type: "public".to_string(),
+            client_secret: String::new(),
+            redirect_uri: String::new(),
+            username_claim: "preferred_username".to_string(),
+        }
+    }
+}
+
 impl SsoSettings {
     pub fn from_env() -> Self {
+        let secret = env::var("KEYCLOAK_CLIENT_SECRET")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let client_type = if secret.is_empty() {
+            "public"
+        } else {
+            "confidential"
+        }
+        .to_string();
         Self {
             enabled: matches!(
-                env::var("KEYCLOAK_ENABLED").unwrap_or_default().trim().to_lowercase().as_str(),
+                env::var("KEYCLOAK_ENABLED")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_lowercase()
+                    .as_str(),
                 "1" | "true" | "yes" | "on"
             ),
-            issuer: env::var("KEYCLOAK_ISSUER").unwrap_or_default().trim().trim_end_matches('/').to_string(),
-            client_id: env::var("KEYCLOAK_CLIENT_ID").unwrap_or_default().trim().to_string(),
-            client_secret: env::var("KEYCLOAK_CLIENT_SECRET").unwrap_or_default().trim().to_string(),
-            redirect_uri: env::var("KEYCLOAK_REDIRECT_URI").unwrap_or_default().trim().to_string(),
+            issuer: env::var("KEYCLOAK_ISSUER")
+                .unwrap_or_default()
+                .trim()
+                .trim_end_matches('/')
+                .to_string(),
+            client_id: env::var("KEYCLOAK_CLIENT_ID")
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+            client_type,
+            client_secret: secret,
+            redirect_uri: env::var("KEYCLOAK_REDIRECT_URI")
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
             username_claim: env::var("KEYCLOAK_USERNAME_CLAIM")
                 .ok()
                 .map(|s| s.trim().to_string())
@@ -434,15 +515,16 @@ impl SsoSettings {
             && !self.redirect_uri.is_empty()
     }
 
+    /// Exact shape expected by `web/sso-settings.js` (`claim`, `client_type`, `has_secret`).
     pub fn masked_json(&self) -> Value {
         json!({
             "enabled": self.enabled,
             "issuer": self.issuer,
             "client_id": self.client_id,
-            "has_client_secret": !self.client_secret.is_empty(),
-            "client_secret": if self.client_secret.is_empty() { "" } else { "••••••••" },
+            "client_type": self.client_type,
             "redirect_uri": self.redirect_uri,
-            "username_claim": self.username_claim,
+            "claim": self.username_claim,
+            "has_secret": !self.client_secret.is_empty(),
         })
     }
 }
@@ -465,6 +547,13 @@ pub async fn load_sso_settings(db: &DbPool) -> SsoSettings {
             }
             if saved.username_claim.is_empty() {
                 saved.username_claim = env_fb.username_claim;
+            }
+            if saved.client_type.is_empty() {
+                saved.client_type = if saved.client_secret.is_empty() {
+                    "public".to_string()
+                } else {
+                    "confidential".to_string()
+                };
             }
             return saved;
         }
@@ -492,12 +581,30 @@ pub async fn save_sso_settings(
         .unwrap_or("")
         .trim()
         .to_string();
-    let raw_secret = body
-        .get("client_secret")
+    let client_type = body
+        .get("client_type")
         .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    let client_secret = if raw_secret == "••••••••" || raw_secret == "********" {
+        .map(str::trim)
+        .filter(|s| *s == "public" || *s == "confidential")
+        .unwrap_or(current.client_type.as_str())
+        .to_string();
+    let clear_secret = body
+        .get("clear_secret")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let raw_secret = body
+        .get("secret")
+        .or_else(|| body.get("client_secret"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let client_secret = if clear_secret || client_type == "public" {
+        String::new()
+    } else if raw_secret.is_empty()
+        || raw_secret == "••••••"
+        || raw_secret == "••••••••"
+        || raw_secret == "********"
+    {
         current.client_secret.clone()
     } else {
         raw_secret.to_string()
@@ -509,21 +616,28 @@ pub async fn save_sso_settings(
         .trim()
         .to_string();
     let username_claim = body
-        .get("username_claim")
+        .get("claim")
+        .or_else(|| body.get("username_claim"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("preferred_username")
         .to_string();
 
-    if enabled && (issuer.is_empty() || client_id.is_empty() || redirect_uri.is_empty()) {
-        return Err(AppError::bad_request("启用 SSO 需要填写 Issuer、Client ID 和回调地址"));
+    if enabled {
+        if issuer.is_empty() || client_id.is_empty() || redirect_uri.is_empty() {
+            return Err(AppError::bad_request("启用 SSO 需要填写 Issuer、Client ID 和回调地址"));
+        }
+        if client_type == "confidential" && client_secret.is_empty() {
+            return Err(AppError::bad_request("机密客户端必须填写 Client Secret"));
+        }
     }
 
     let val = SsoSettings {
         enabled,
         issuer,
         client_id,
+        client_type,
         client_secret,
         redirect_uri,
         username_claim,

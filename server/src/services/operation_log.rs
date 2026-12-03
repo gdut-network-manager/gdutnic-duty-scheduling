@@ -16,7 +16,7 @@ pub async fn record(
 ) -> AppResult<()> {
     let at = Utc::now()
         .with_timezone(&Shanghai)
-        .format("%Y-%m-%d %H:%M:%S")
+        .format("%Y-%m-%dT%H:%M:%S+08:00")
         .to_string();
     db.execute(
         "INSERT INTO operation_log(at, actor, role, action, detail) VALUES(?, ?, ?, ?, ?)",
@@ -32,17 +32,18 @@ pub async fn record(
     Ok(())
 }
 
+/// Exact `GET /api/admin/logs` response matching `web/logs.js`:
+/// `{ items, has_more, total, actors, stats: { used_bytes, rows, limit_bytes, keep_bytes } }`.
 pub async fn list_entries(
     db: &DbPool,
-    page: i64,
-    page_size: i64,
+    limit: i64,
+    offset: i64,
     actor: Option<&str>,
     action: Option<&str>,
     q: Option<&str>,
 ) -> AppResult<Value> {
-    let page = page.max(1);
-    let page_size = page_size.clamp(1, 200);
-    let offset = (page - 1) * page_size;
+    let limit = limit.clamp(1, 200);
+    let offset = offset.max(0);
 
     let mut where_parts = Vec::new();
     let mut params: Vec<Val> = Vec::new();
@@ -76,12 +77,13 @@ pub async fn list_entries(
         .unwrap_or(0);
 
     let mut list_params = params.clone();
-    list_params.push(page_size.into());
+    list_params.push(limit.into());
     list_params.push(offset.into());
     let list_sql = format!(
         "SELECT id, at, actor, role, action, detail FROM operation_log{where_sql} ORDER BY id DESC LIMIT ? OFFSET ?"
     );
     let rows = db.fetch_all(&list_sql, &list_params).await?;
+    let has_more = offset + (rows.len() as i64) < total;
     let items: Vec<Value> = rows
         .into_iter()
         .map(|r| {
@@ -115,15 +117,14 @@ pub async fn list_entries(
 
     Ok(json!({
         "items": items,
+        "has_more": has_more,
         "total": total,
-        "page": page,
-        "page_size": page_size,
         "actors": actors,
         "stats": {
-            "count": total_rows,
+            "rows": total_rows,
             "used_bytes": used_bytes,
-            "max_bytes": MAX_BYTES,
-            "target_bytes": TARGET_BYTES,
+            "limit_bytes": MAX_BYTES,
+            "keep_bytes": TARGET_BYTES,
         }
     }))
 }

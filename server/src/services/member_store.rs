@@ -157,10 +157,12 @@ pub async fn list_accounts(db: &DbPool, root_admin: &RootAdminStore) -> AppResul
             "student_id": r.get_str("student_id"),
             "active": r.get_bool("active"),
             "group_id": gid,
-            "group_name": r.get_opt_str("group_name").unwrap_or_else(|| "普通成员".to_string()),
+            "group_name": r.get_opt_str("group_name").unwrap_or_else(|| "会员".to_string()),
             "permissions": perm_list,
             "is_admin": is_admin,
+            "root": false,
             "sso_id": r.get_str("sso_id"),
+            "sso_bound": sso_linked,
             "sso_linked": sso_linked,
             "sso_linked_at": r.get_str("sso_linked_at"),
             "sso_auto_link_blocked": r.get_bool("sso_auto_link_blocked"),
@@ -515,21 +517,9 @@ pub async fn import_student_ids_csv(
     }
     let text = decode_csv_bytes(raw_bytes)?;
     let mut rdr = csv::ReaderBuilder::new()
-        .has_headers(true)
+        .has_headers(false)
         .flexible(true)
         .from_reader(text.as_bytes());
-    let headers = rdr
-        .headers()
-        .map_err(|_| AppError::bad_request("CSV 格式无效"))?
-        .clone();
-    let user_idx = headers
-        .iter()
-        .position(|h| matches!(h.trim(), "用户名" | "姓名" | "username"))
-        .ok_or_else(|| AppError::bad_request("CSV 缺少「用户名」列"))?;
-    let sid_idx = headers
-        .iter()
-        .position(|h| matches!(h.trim(), "编号" | "学号" | "student_id"))
-        .ok_or_else(|| AppError::bad_request("CSV 缺少「编号」列"))?;
 
     let mut rows_parsed = Vec::new();
     for (idx, rec) in rdr.records().enumerate() {
@@ -537,8 +527,14 @@ pub async fn import_student_ids_csv(
             return Err(AppError::bad_request("CSV 行数超出上限"));
         }
         let rec = rec.map_err(|_| AppError::bad_request("CSV 解析失败"))?;
-        let u = rec.get(user_idx).unwrap_or("").trim().to_string();
-        let s = rec.get(sid_idx).unwrap_or("").trim().to_string();
+        if rec.len() < 2 {
+            continue;
+        }
+        let u = rec.get(0).unwrap_or("").trim().to_string();
+        let s = rec.get(1).unwrap_or("").trim().to_string();
+        if idx == 0 && matches!(u.as_str(), "用户名" | "姓名" | "username") && matches!(s.as_str(), "编号" | "学号" | "student_id") {
+            continue;
+        }
         if u.is_empty() {
             continue;
         }
@@ -555,27 +551,33 @@ pub async fn import_student_ids_csv(
 
     let mut updated = 0usize;
     let mut skipped = 0usize;
-    let mut unmatched = Vec::new();
+    let mut unmatched = 0usize;
     let mut conflicts = Vec::new();
 
     for (u, s) in rows_parsed {
         let Some(current_sid) = existing_map.get(&u).cloned() else {
-            unmatched.push(u);
+            unmatched += 1;
             continue;
         };
+        if s.is_empty() || current_sid == s {
+            skipped += 1;
+            continue;
+        }
         if !permissions::may_manage_account(db, root_admin, actor, &u).await? {
-            skipped += 1;
-            continue;
-        }
-        if current_sid == s {
-            skipped += 1;
-            continue;
-        }
-        if !current_sid.is_empty() && !s.is_empty() {
             conflicts.push(json!({
                 "username": u,
-                "current": current_sid,
-                "incoming": s,
+                "original_id": current_sid,
+                "student_id": s,
+                "reason": "没有修改该账号的权限",
+            }));
+            continue;
+        }
+        if !current_sid.is_empty() {
+            conflicts.push(json!({
+                "username": u,
+                "original_id": current_sid,
+                "student_id": s,
+                "reason": "该账号已有编号",
             }));
             continue;
         }
@@ -585,8 +587,8 @@ pub async fn import_student_ids_csv(
         {
             conflicts.push(json!({
                 "username": u,
-                "current": current_sid,
-                "incoming": s,
+                "original_id": current_sid,
+                "student_id": s,
                 "reason": "编号冲突",
             }));
             continue;

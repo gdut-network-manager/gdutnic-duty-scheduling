@@ -37,67 +37,92 @@ pub fn validate_image(bytes: &[u8]) -> AppResult<&'static str> {
 
 pub async fn list_opinions(
     db: &DbPool,
+    owner_key: &str,
+    can_manage: bool,
     q: Option<&str>,
+    url_filter: Option<&str>,
+    record_filter: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> AppResult<Value> {
     let limit = limit.clamp(1, 200);
     let offset = offset.max(0);
-    let rows = if let Some(query) = q.map(str::trim).filter(|s| !s.is_empty()) {
+    let fetch_limit = limit + 1;
+
+    let mut where_parts = Vec::new();
+    let mut params: Vec<Val> = Vec::new();
+    if let Some(rec_id) = record_filter.map(str::trim).filter(|s| !s.is_empty()) {
+        where_parts.push("id = ?".to_string());
+        params.push(rec_id.into());
+    }
+    if let Some(u) = url_filter.map(str::trim).filter(|s| !s.is_empty()) {
+        where_parts.push("url = ?".to_string());
+        params.push(u.into());
+    }
+    if let Some(query) = q.map(str::trim).filter(|s| !s.is_empty()) {
+        where_parts.push("(title LIKE ? OR description LIKE ?)".to_string());
         let like = format!("%{query}%");
-        db.fetch_all(
-            "SELECT id, created_at, author, owner_key, title, description, url, revision \
-             FROM opinion_records WHERE title LIKE ? OR description LIKE ? \
-             ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
-            &[like.clone().into(), like.into(), limit.into(), offset.into()],
-        )
-        .await?
+        params.push(like.clone().into());
+        params.push(like.into());
+    }
+    let where_sql = if where_parts.is_empty() {
+        String::new()
     } else {
-        db.fetch_all(
-            "SELECT id, created_at, author, owner_key, title, description, url, revision \
-             FROM opinion_records ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
-            &[limit.into(), offset.into()],
-        )
-        .await?
+        format!(" WHERE {}", where_parts.join(" AND "))
     };
+    params.push(fetch_limit.into());
+    params.push(offset.into());
+    let sql = format!(
+        "SELECT id, created_at, author, owner_key, title, description, url, revision \
+         FROM opinion_records{where_sql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+    );
+    let mut rows = db.fetch_all(&sql, &params).await?;
+    let more = (rows.len() as i64) > limit;
+    if more {
+        rows.truncate(limit as usize);
+    }
 
     let ids: Vec<String> = rows.iter().map(|r| r.get_str("id")).collect();
-    let mut att_map: HashMap<String, Vec<Value>> = HashMap::new();
+    let mut att_map: HashMap<String, Vec<String>> = HashMap::new();
     if !ids.is_empty() {
         let ph = vec!["?"; ids.len()].join(",");
         let sql = format!(
-            "SELECT id, record_id, position, mime, size FROM opinion_attachments WHERE record_id IN ({ph}) ORDER BY position ASC"
+            "SELECT id, record_id FROM opinion_attachments WHERE record_id IN ({ph}) ORDER BY position ASC"
         );
-        let params: Vec<Val> = ids.iter().map(|s| s.clone().into()).collect();
-        for a in db.fetch_all(&sql, &params).await? {
-            att_map.entry(a.get_str("record_id")).or_default().push(json!({
-                "id": a.get_str("id"),
-                "mime": a.get_str("mime"),
-                "size": a.get_i64("size"),
-                "position": a.get_i64("position"),
-            }));
+        let a_params: Vec<Val> = ids.iter().map(|s| s.clone().into()).collect();
+        for a in db.fetch_all(&sql, &a_params).await? {
+            att_map
+                .entry(a.get_str("record_id"))
+                .or_default()
+                .push(a.get_str("id"));
         }
     }
 
-    let items: Vec<Value> = rows
+    let records: Vec<Value> = rows
         .into_iter()
         .map(|r| {
             let id = r.get_str("id");
+            let rec_owner = r.get_str("owner_key");
+            let editable = can_manage || rec_owner == owner_key;
             json!({
                 "id": id,
                 "created_at": r.get_str("created_at"),
                 "author": r.get_str("author"),
-                "owner_key": r.get_str("owner_key"),
                 "title": r.get_str("title"),
                 "description": r.get_str("description"),
                 "url": r.get_str("url"),
                 "revision": r.get_i64("revision"),
+                "editable": editable,
                 "images": att_map.get(&id).cloned().unwrap_or_default(),
             })
         })
         .collect();
 
-    Ok(json!({ "items": items }))
+    Ok(json!({
+        "records": records,
+        "more": more,
+        "manage": can_manage,
+    }))
 }
 
 pub async fn stage_image(
@@ -201,7 +226,7 @@ pub async fn save_opinion(
         .await?;
     let now = Utc::now()
         .with_timezone(&Shanghai)
-        .format("%Y-%m-%d %H:%M:%S")
+        .format("%Y-%m-%dT%H:%M:%S+08:00")
         .to_string();
 
     let rev = if let Some(ex) = existing {

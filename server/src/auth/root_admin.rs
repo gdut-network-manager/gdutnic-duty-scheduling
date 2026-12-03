@@ -112,8 +112,8 @@ impl RootAdminStore {
         if let Some(existing) = self.get() {
             return Ok(existing);
         }
-        if password.len() < 8 || password.len() > 128 {
-            return Err(AppError::bad_request("密码长度需为 8–128 位"));
+        if password.len() < 6 || password.len() > 128 {
+            return Err(AppError::bad_request("密码长度需为 6–128 位"));
         }
         let clean = Self::clean_username(username)?;
         let now = Utc::now().to_rfc3339();

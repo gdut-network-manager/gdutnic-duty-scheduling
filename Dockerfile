@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-
 # Multi-stage Rust production image for GDUTNIC Duty Scheduling.
 # Uses campus mirrors by default; override via --build-arg when needed.
 ARG RUST_IMAGE=registry.gdut.edu.cn/docker/library/rust:1-slim-bookworm
@@ -8,6 +6,7 @@ ARG RUNTIME_IMAGE=registry.gdut.edu.cn/docker/library/debian:bookworm-slim
 FROM ${RUST_IMAGE} AS builder
 
 ARG APT_MIRROR=mirrors.gdut.edu.cn
+ARG CRATES_MIRROR=sparse+https://repo.gdut.edu.cn/repository/crates.io-index/
 ARG CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
 
 ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=${CARGO_REGISTRIES_CRATES_IO_PROTOCOL}
@@ -21,7 +20,13 @@ RUN set -eux; \
     fi; \
     apt-get update; \
     apt-get install -y --no-install-recommends pkg-config ca-certificates; \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /var/lib/apt/lists/*; \
+    if [ -n "${CRATES_MIRROR}" ]; then \
+        mkdir -p "${CARGO_HOME:-/root/.cargo}"; \
+        printf '[source.crates-io]\nreplace-with = "cargo-gdut"\n\n[source.cargo-gdut]\nregistry = "%s"\n\n[registries.cargo-gdut]\nindex = "%s"\n' \
+            "${CRATES_MIRROR}" "${CRATES_MIRROR}" \
+            > "${CARGO_HOME:-/root/.cargo}/config.toml"; \
+    fi
 
 WORKDIR /build
 

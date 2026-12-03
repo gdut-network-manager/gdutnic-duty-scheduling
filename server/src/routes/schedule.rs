@@ -21,9 +21,11 @@ pub struct DayQuery {
     pub day: Option<String>,
 }
 
+/// `GET /api/schedules`: Admin (`overview`) gets all shifts, else Member (`duty`) gets own shifts.
 pub async fn schedules_get(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    peer: ConnectInfo<SocketAddr>,
     Query(q): Query<DayQuery>,
 ) -> AppResult<Json<Value>> {
     let clock = state.system_clock.load();
@@ -35,51 +37,91 @@ pub async fn schedules_get(
         .filter(|s| !s.is_empty())
         .map(String::from)
         .unwrap_or_else(|| clock.today_str());
+    let ip = get_client_ip(&state, &headers, peer);
+    let net_access = settings::load_checkin_access(&state.db).await?.status_json(&ip);
 
-    // Admin with `overview` sees all; member sees only their shifts
     if let Some(adm) = resolve_admin(&state, &headers).await? {
         if adm.is_root || adm.permissions.contains("overview") {
             let items = schedule::list_day(&state.db, &day, None, &rules, &clock).await?;
             return Ok(Json(json!({
-                "day": day,
-                "shifts": items,
-                "rules": *rules,
-                "clock": clock.public_json(),
+                "items": items,
+                "rules": null,
+                "network_access": net_access,
+                "now": clock.public_json(),
             })));
         }
     }
-    let mem = resolve_member(&state, &headers)
-        .await?
-        .ok_or_else(|| AppError::unauthorized("请先登录"))?;
+    let mem = require_member_perm(&state, &headers, "duty").await?;
     let items = schedule::list_day(&state.db, &day, Some(&mem.username), &rules, &clock).await?;
     Ok(Json(json!({
-        "day": day,
-        "shifts": items,
+        "items": items,
         "rules": *rules,
-        "clock": clock.public_json(),
+        "network_access": net_access,
+        "now": clock.public_json(),
     })))
+}
+
+/// `GET /api/member/schedules`: ALWAYS uses member session (ignores admin cookie).
+pub async fn member_schedules_get(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    peer: ConnectInfo<SocketAddr>,
+    Query(q): Query<DayQuery>,
+) -> AppResult<Json<Value>> {
+    let mem = require_member(&state, &headers).await?;
+    let clock = state.system_clock.load();
+    let rules = state.duty_settings.load();
+    let day = q
+        .day
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| clock.today_str());
+    let ip = get_client_ip(&state, &headers, peer);
+    let net_access = settings::load_checkin_access(&state.db).await?.status_json(&ip);
+    let items = schedule::list_day(&state.db, &day, Some(&mem.username), &rules, &clock).await?;
+    Ok(Json(json!({
+        "items": items,
+        "rules": *rules,
+        "network_access": net_access,
+        "now": clock.public_json(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct SpecialQuery {
+    pub from_day: Option<String>,
 }
 
 pub async fn special_schedules_get(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    Query(q): Query<SpecialQuery>,
 ) -> AppResult<Json<Value>> {
-    let ok_admin = match resolve_admin(&state, &headers).await? {
-        Some(a) => a.is_root || a.permissions.contains("special"),
-        None => false,
-    };
-    if !ok_admin {
-        let m = resolve_member(&state, &headers)
-            .await?
-            .ok_or_else(|| AppError::unauthorized("请先登录"))?;
-        if !m.permissions.contains("duty") {
-            return Err(AppError::forbidden("没有访问权限"));
+    let filter_name = match resolve_admin(&state, &headers).await? {
+        Some(a) if a.is_root || a.permissions.contains("special") => None,
+        _ => {
+            let m = resolve_member(&state, &headers)
+                .await?
+                .ok_or_else(|| AppError::unauthorized("请先登录"))?;
+            if !m.permissions.contains("duty") {
+                return Err(AppError::forbidden("没有访问权限"));
+            }
+            Some(m.username)
         }
-    }
+    };
     let clock = state.system_clock.load();
     let rules = state.duty_settings.load();
-    let items = schedule::list_special(&state.db, &rules, &clock).await?;
-    Ok(Json(json!({ "shifts": items })))
+    let items = schedule::list_special(
+        &state.db,
+        q.from_day.as_deref(),
+        filter_name.as_deref(),
+        &rules,
+        &clock,
+    )
+    .await?;
+    Ok(Json(json!({ "items": items })))
 }
 
 pub async fn schedule_check_in(
@@ -138,7 +180,7 @@ pub async fn schedule_create(
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let adm = require_admin_perm(&state, &headers, "overview").await?;
-    let id = schedule::save_shift(&state.db, &body, None, Some(false)).await?;
+    let id = schedule::save_shift(&state.db, &body, None, None).await?;
     state.publish_attendance().await;
     let _ = operation_log::record(&state.db, &adm.username, "admin", "新增班次", &format!("#{id}")).await;
     Ok(Json(json!({ "ok": true, "id": id })))
@@ -151,7 +193,7 @@ pub async fn schedule_update(
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let adm = require_admin_perm(&state, &headers, "overview").await?;
-    schedule::save_shift(&state.db, &body, Some(shift_id), Some(false)).await?;
+    schedule::save_shift(&state.db, &body, Some(shift_id), None).await?;
     state.publish_attendance().await;
     let _ = operation_log::record(&state.db, &adm.username, "admin", "修改班次", &format!("#{shift_id}")).await;
     Ok(Json(json!({ "ok": true, "id": shift_id })))
@@ -163,7 +205,7 @@ pub async fn schedule_delete(
     Path(shift_id): Path<i64>,
 ) -> AppResult<Json<Value>> {
     let adm = require_admin_perm(&state, &headers, "overview").await?;
-    schedule::delete_shift(&state.db, shift_id, Some(false)).await?;
+    schedule::delete_shift(&state.db, shift_id, None).await?;
     state.publish_attendance().await;
     let _ = operation_log::record(&state.db, &adm.username, "admin", "删除班次", &format!("#{shift_id}")).await;
     Ok(Json(json!({ "ok": true })))
@@ -212,44 +254,43 @@ pub async fn schedules_clear(
 ) -> AppResult<Json<Value>> {
     let adm = require_admin_perm(&state, &headers, "weekly").await?;
     let clock = state.system_clock.load();
-    let archived = schedule::clear_all_schedules(&state.db, &clock).await?;
-    state.publish_attendance().await;
-    let _ = operation_log::record(&state.db, &adm.username, "admin", "清除全部排班", &format!("归档 {archived} 条")).await;
-    Ok(Json(json!({ "ok": true, "archived": archived })))
-}
-
-#[derive(Deserialize)]
-pub struct WeekRangeQuery {
-    pub start: String,
-    pub end: String,
-}
-
-pub async fn schedules_week_get(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Query(q): Query<WeekRangeQuery>,
-) -> AppResult<Json<Value>> {
-    require_admin_perm(&state, &headers, "overview").await?;
-    Ok(Json(schedule::week_summary(&state.db, &q.start, &q.end).await?))
-}
-
-pub async fn schedules_week_clear(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Query(q): Query<WeekRangeQuery>,
-) -> AppResult<Json<Value>> {
-    let adm = require_admin_perm(&state, &headers, "overview").await?;
-    let clock = state.system_clock.load();
-    let res = schedule::clear_week(&state.db, &q.start, &q.end, &clock).await?;
+    let (deleted, archived) = schedule::clear_all_schedules(&state.db, &clock).await?;
     state.publish_attendance().await;
     let _ = operation_log::record(
         &state.db,
         &adm.username,
         "admin",
-        "清除整周排班",
-        &format!("{} ~ {}", q.start, q.end),
+        "清除全部排班",
+        &format!("删除 {deleted} 个，归档 {archived} 条"),
     )
     .await;
+    Ok(Json(json!({ "deleted": deleted, "archived": archived })))
+}
+
+#[derive(Deserialize)]
+pub struct WeekStartQuery {
+    pub start: String,
+}
+
+pub async fn schedules_week_get(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<WeekStartQuery>,
+) -> AppResult<Json<Value>> {
+    require_admin_perm(&state, &headers, "overview").await?;
+    Ok(Json(schedule::week_summary(&state.db, &q.start).await?))
+}
+
+pub async fn schedules_week_clear(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<WeekStartQuery>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "overview").await?;
+    let clock = state.system_clock.load();
+    let res = schedule::clear_week(&state.db, &q.start, &clock).await?;
+    state.publish_attendance().await;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "清除整周排班", &q.start).await;
     Ok(Json(res))
 }
 
@@ -268,6 +309,7 @@ pub async fn admin_attendance_history(
 pub struct OverviewQuery {
     pub month: Option<String>,
     pub week: Option<String>,
+    pub weeks: Option<i64>,
 }
 
 pub async fn admin_overview(
@@ -293,7 +335,7 @@ pub async fn admin_anomalies(
     let rules = state.duty_settings.load();
     let clock = state.system_clock.load();
     Ok(Json(
-        overview::get_anomalies(&state.db, q.month.as_deref(), &rules, &clock).await?,
+        overview::get_anomalies(&state.db, q.weeks, &rules, &clock).await?,
     ))
 }
 
@@ -329,7 +371,7 @@ pub async fn admin_set_attendance(
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
-    overview::set_attendance_override(&state.db, shift_id, name, status).await?;
+    let res = overview::set_attendance_override(&state.db, shift_id, name, status).await?;
     state.publish_attendance().await;
     let _ = operation_log::record(
         &state.db,
@@ -339,7 +381,7 @@ pub async fn admin_set_attendance(
         &format!("班次 #{shift_id} {name} -> {status}"),
     )
     .await;
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(res))
 }
 
 // ======================== Weekly Roster ========================
@@ -358,10 +400,10 @@ pub async fn weekly_save(
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let adm = require_admin_perm(&state, &headers, "weekly").await?;
-    let saved = weekly::save_roster(&state.db, &body).await?;
+    let mut saved = weekly::save_roster(&state.db, &body).await?;
     let names = weekly::extract_roster_names(&saved);
+    let mut members_created = 0usize;
     if !names.is_empty() {
-        // Security invariant (test_reported_security_fixes): refuse auto-provisioning if default group is privileged and actor lacks permission_groups
         if !adm.is_root
             && !adm.permissions.contains("permission_groups")
             && permissions::default_group_is_privileged(&state.db).await?
@@ -370,10 +412,13 @@ pub async fn weekly_save(
                 "默认权限组包含管理权限，无权自动创建成员账号",
             ));
         }
-        let _ = member_store::create_missing_members(&state.db, &state.root_admin, &names).await?;
+        let created =
+            member_store::create_missing_members(&state.db, &state.root_admin, &names).await?;
+        members_created = created.len();
     }
     let _ = operation_log::record(&state.db, &adm.username, "admin", "保存每周排班模板", "").await;
-    Ok(Json(json!({ "ok": true, "roster": saved })))
+    saved["members_created"] = json!(members_created);
+    Ok(Json(saved))
 }
 
 pub async fn weekly_publish(
@@ -382,16 +427,24 @@ pub async fn weekly_publish(
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let adm = require_admin_perm(&state, &headers, "weekly").await?;
-    let start = body.get("start").and_then(Value::as_str).unwrap_or("");
-    let end = body.get("end").and_then(Value::as_str).unwrap_or("");
-    let res = weekly::publish_range(&state.db, &state.cfg.data_dir, start, end).await?;
+    let start_opt = body
+        .get("start_date")
+        .or_else(|| body.get("start"))
+        .and_then(Value::as_str);
+    let end = body
+        .get("end_date")
+        .or_else(|| body.get("end"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let clock = state.system_clock.load();
+    let res = weekly::publish_range(&state.db, &state.cfg.data_dir, start_opt, end, &clock).await?;
     state.publish_attendance().await;
     let _ = operation_log::record(
         &state.db,
         &adm.username,
         "admin",
         "生成排班",
-        &format!("{start} ~ {end}"),
+        &format!("{} ~ {end}", start_opt.unwrap_or("today")),
     )
     .await;
     Ok(Json(res))
@@ -408,7 +461,7 @@ pub async fn member_field_get(
     let clock = state.system_clock.load();
     let mut val = field_duty::member_status(&state.db, &mem.username, &clock).await?;
     let ip = get_client_ip(&state, &headers, peer);
-    val["network"] = settings::load_checkin_access(&state.db).await?.status_json(&ip);
+    val["network_access"] = settings::load_checkin_access(&state.db).await?.status_json(&ip);
     Ok(Json(val))
 }
 
@@ -475,6 +528,19 @@ pub async fn admin_field_get(
     ))
 }
 
+pub async fn admin_field_month_get(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<OverviewQuery>,
+) -> AppResult<Json<Value>> {
+    require_admin_perm(&state, &headers, "field").await?;
+    let clock = state.system_clock.load();
+    let month = q
+        .month
+        .unwrap_or_else(|| field_duty::current_month(&clock));
+    Ok(Json(field_duty::month_summary(&state.db, &month).await?))
+}
+
 pub async fn admin_field_set(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -492,17 +558,21 @@ pub async fn admin_field_set(
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
-    let status = body.get("status").and_then(Value::as_i64).unwrap_or(0);
-    field_duty::admin_set_status(&state.db, &month, username, status, &clock).await?;
+    let registered = if let Some(b) = body.get("registered").and_then(Value::as_bool) {
+        b
+    } else {
+        body.get("status").and_then(Value::as_i64).unwrap_or(0) > 0
+    };
+    let res = field_duty::admin_set_registered(&state.db, &month, username, registered, &clock).await?;
     let _ = operation_log::record(
         &state.db,
         &adm.username,
         "admin",
         "修改外勤状态",
-        &format!("{month} {username} -> {status}"),
+        &format!("{month} {username} -> {registered}"),
     )
     .await;
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(res))
 }
 
 pub async fn admin_field_month_clear(
@@ -515,9 +585,9 @@ pub async fn admin_field_month_clear(
     let month = q
         .month
         .unwrap_or_else(|| field_duty::current_month(&clock));
-    let deleted = field_duty::admin_clear_month(&state.db, &month).await?;
+    let res = field_duty::admin_clear_month(&state.db, &month).await?;
     let _ = operation_log::record(&state.db, &adm.username, "admin", "清除整月外勤", &month).await;
-    Ok(Json(json!({ "ok": true, "deleted": deleted })))
+    Ok(Json(res))
 }
 
 // ======================== Swaps ========================
@@ -527,13 +597,15 @@ pub async fn admin_swaps_list(
     headers: HeaderMap,
 ) -> AppResult<Json<Value>> {
     require_admin_perm(&state, &headers, "swap").await?;
-    let items = swaps::list_swaps(&state.db).await?;
+    let clock = state.system_clock.load();
+    let items = swaps::list_swaps(&state.db, &clock).await?;
     Ok(Json(json!({ "items": items })))
 }
 
 #[derive(Deserialize)]
 pub struct CandidateQuery {
-    pub name: String,
+    pub username: Option<String>,
+    pub name: Option<String>,
 }
 
 pub async fn admin_swap_candidates(
@@ -542,8 +614,17 @@ pub async fn admin_swap_candidates(
     Query(q): Query<CandidateQuery>,
 ) -> AppResult<Json<Value>> {
     require_admin_perm(&state, &headers, "swap").await?;
+    let target = q
+        .username
+        .as_deref()
+        .or(q.name.as_deref())
+        .unwrap_or("")
+        .trim();
+    if target.is_empty() {
+        return Err(AppError::bad_request("缺少用户名参数"));
+    }
     let clock = state.system_clock.load();
-    let items = swaps::candidates(&state.db, q.name.trim(), &clock).await?;
+    let items = swaps::candidates(&state.db, target, &clock).await?;
     Ok(Json(json!({ "items": items })))
 }
 
@@ -577,7 +658,8 @@ pub async fn admin_swap_delete(
     Path(swap_id): Path<i64>,
 ) -> AppResult<Json<Value>> {
     let adm = require_admin_perm(&state, &headers, "swap").await?;
-    swaps::delete_swap(&state.db, swap_id).await?;
+    let clock = state.system_clock.load();
+    swaps::delete_swap(&state.db, swap_id, &clock).await?;
     state.publish_attendance().await;
     let _ = operation_log::record(&state.db, &adm.username, "admin", "撤销调班", &format!("#{swap_id}")).await;
     Ok(Json(json!({ "ok": true })))

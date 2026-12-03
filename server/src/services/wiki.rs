@@ -95,6 +95,7 @@ impl WikiCache {
                             filtered_overview.push(json!({
                                 "area": area.title,
                                 "page": p.title,
+                                "place": if p.location.is_empty() { p.title.clone() } else { p.location.clone() },
                                 "name": f.name,
                                 "detail": f.detail,
                             }));
@@ -265,8 +266,8 @@ fn parse_markdown(text: &str) -> WikiDoc {
         if let Some(bullet) = line.strip_prefix("- ") {
             let b = bullet.trim();
             if let Some(page) = cur_page.as_mut() {
-                if b.starts_with("位置：") || b.starts_with("入口：") {
-                    page.location = b.to_string();
+                if let Some(loc) = b.strip_prefix("位置：").or_else(|| b.strip_prefix("入口：")) {
+                    page.location = loc.trim().to_string();
                 } else {
                     page.notes.push(b.to_string());
                 }

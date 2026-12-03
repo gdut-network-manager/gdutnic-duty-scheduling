@@ -72,18 +72,18 @@ pub async fn member_status(
             "logged_in": true,
             "username": id.username,
             "permissions": perms,
-            "clock": clock.public_json(),
+            "now": clock.public_json(),
             "rules": *rules,
-            "network": access,
+            "network_access": access,
         })))
     } else {
         Ok(Json(json!({
             "logged_in": false,
-            "username": null,
+            "username": "",
             "permissions": [],
-            "clock": clock.public_json(),
+            "now": clock.public_json(),
             "rules": *rules,
-            "network": access,
+            "network_access": access,
         })))
     }
 }
@@ -204,25 +204,32 @@ pub async fn admin_status(
 ) -> AppResult<Json<Value>> {
     let has_user = admin_store::has_any_admin(&state.db, &state.root_admin).await?;
     let clock = state.system_clock.load();
+    let sess = load_session_map(&state, &headers);
+    let gate = sess.get("admin_gate").and_then(Value::as_bool).unwrap_or(false);
     if let Some(id) = resolve_admin(&state, &headers).await? {
+        let can_grant = id.is_root || id.permissions.contains("permission_groups");
         let mut perms: Vec<String> = id.permissions.into_iter().collect();
         perms.sort();
         Ok(Json(json!({
+            "setup": !has_user,
             "logged_in": true,
-            "has_user": has_user,
+            "root": id.is_root,
+            "gate": gate,
             "username": id.username,
-            "is_root": id.is_root,
             "permissions": perms,
-            "clock": clock.public_json(),
+            "now": clock.public_json(),
+            "can_grant": can_grant,
         })))
     } else {
         Ok(Json(json!({
+            "setup": !has_user,
             "logged_in": false,
-            "has_user": has_user,
-            "username": null,
-            "is_root": false,
+            "root": false,
+            "gate": gate,
+            "username": "",
             "permissions": [],
-            "clock": clock.public_json(),
+            "now": clock.public_json(),
+            "can_grant": false,
         })))
     }
 }
@@ -425,16 +432,16 @@ pub async fn admin_root_password(
         return Err(AppError::forbidden("仅原始管理员可执行此操作"));
     }
     let old_pw = body.get("old_password").and_then(Value::as_str);
-    let new_pw = body.get("new_password").and_then(Value::as_str).unwrap_or("");
-    let new_ver = state.root_admin.change_password(old_pw, new_pw)?;
+    let new_pw = body
+        .get("password")
+        .or_else(|| body.get("new_password"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let _new_ver = state.root_admin.change_password(old_pw, new_pw)?;
     let _ = operation_log::record(&state.db, &id.username, "admin", "修改原始管理员密码", "").await;
 
-    let mut sess = load_session_map(&state, &headers);
-    sess.insert("admin_version".into(), json!(new_ver));
-    let mut resp = Json(json!({ "ok": true })).into_response();
-    attach_session_cookie(&state, resp.headers_mut(), &sess);
-    attach_admin_cookie(&state, resp.headers_mut(), &id.username, &new_ver, &id.sid);
-    Ok(resp)
+    // Deliberately do NOT update session cookie so root admin must re-login with new password
+    Ok(Json(json!({ "ok": true })).into_response())
 }
 
 // ======================== Session Idle, Heartbeat & Attendance Live ========================
@@ -542,30 +549,33 @@ pub struct LiveQuery {
     #[serde(default = "default_member_role")]
     pub role: String,
     #[serde(default)]
-    pub after: i64,
+    pub after: String,
 }
 
 /// Event-driven attendance long-poll using `tokio::sync::watch`:
-/// - Zero per-client DB polling! Sleeping tasks consume ~0 CPU.
-/// - Bounded by `long_poll_semaphore` (max 2048 concurrent connections).
-/// - Cleanly releases resources on client disconnect (Drop) or 20s timeout.
+/// Accepts string `after` (including empty string `""` on initial poll) and returns string `revision`.
 pub async fn attendance_live(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(q): Query<LiveQuery>,
 ) -> AppResult<Json<Value>> {
-    if q.role == "admin" {
-        let id = require_admin(&state, &headers).await?;
-        if !id.is_root && !id.permissions.contains("overview") {
-            return Err(AppError::forbidden("没有概览访问权限"));
+    let authorize = |st: Arc<AppState>, hdrs: HeaderMap, role: String| async move {
+        if role == "admin" {
+            let id = require_admin(&st, &hdrs).await?;
+            if !id.is_root && !id.permissions.contains("overview") {
+                return Err(AppError::forbidden("没有概览访问权限"));
+            }
+        } else {
+            require_member(&st, &hdrs).await?;
         }
-    } else {
-        require_member(&state, &headers).await?;
-    }
+        Ok(())
+    };
+    authorize(state.clone(), headers.clone(), q.role.clone()).await?;
 
+    let after_num = q.after.trim().parse::<i64>().unwrap_or(-1);
     let current = state.current_attendance_revision();
-    if current > q.after {
-        return Ok(Json(json!({ "revision": current })));
+    if current > after_num {
+        return Ok(Json(json!({ "revision": current.to_string() })));
     }
 
     let _permit = state.long_poll_semaphore.try_acquire().map_err(|_| {
@@ -589,7 +599,7 @@ pub async fn attendance_live(
     let mut rx = state.attendance_rx.clone();
     let _ = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            if *rx.borrow_and_update() > q.after {
+            if *rx.borrow_and_update() > after_num {
                 break;
             }
             if rx.changed().await.is_err() {
@@ -599,6 +609,8 @@ pub async fn attendance_live(
     })
     .await;
 
+    // Re-authorize after wait so revoked sessions/permissions never receive updates
+    authorize(state.clone(), headers, q.role).await?;
     let rev = state.current_attendance_revision();
-    Ok(Json(json!({ "revision": rev })))
+    Ok(Json(json!({ "revision": rev.to_string() })))
 }
