@@ -48,3 +48,6 @@ output/
 # Keep all tests local; do not upload them to the repository.
 /test/
 /tests/
+
+# Rust build artifacts
+/server-rust/target/

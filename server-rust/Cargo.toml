@@ -1,0 +1,70 @@
+[package]
+name = "gdutnic-server"
+version = "2.2.0"
+edition = "2021"
+description = "High-performance Rust backend for GDUTNIC Duty Scheduling"
+
+[dependencies]
+# Web framework & async runtime
+axum = { version = "0.8", features = ["multipart", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "fs", "net"] }
+tower = { version = "0.5", features = ["util", "limit"] }
+tower-http = { version = "0.6", features = ["fs", "set-header", "limit", "trace"] }
+http = "1"
+bytes = "1"
+futures-util = "0.3"
+
+# Database (MySQL 8.4 production + SQLite isolated test/dev)
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "mysql", "sqlite", "chrono"] }
+
+# Serialization & formats
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_urlencoded = "0.7"
+csv = "1"
+encoding_rs = "0.8"
+
+# HTTP client & OIDC/JWT
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots", "http2"] }
+jsonwebtoken = "9"
+url = "2"
+percent-encoding = "2"
+
+# Email (SMTP)
+lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder", "hostname"] }
+
+# Crypto, auth & cookie compatibility
+pbkdf2 = { version = "0.12", features = ["hmac"] }
+hmac = "0.12"
+sha2 = "0.10"
+sha1 = "0.10"
+subtle = "2"
+rand = "0.8"
+hex = "0.4"
+base64 = "0.22"
+flate2 = "1"
+
+# Concurrency & lock-free config snapshots
+dashmap = "6"
+arc-swap = "1"
+
+# Time, IP/CIDR, images, pinyin
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+ipnet = "2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+pinyin = "0.10"
+
+# CLI, config, logging, errors
+clap = { version = "4", features = ["derive"] }
+dotenvy = "0.15"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+thiserror = "2"
+anyhow = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
