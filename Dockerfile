@@ -15,8 +15,8 @@ ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=${CARGO_REGISTRIES_CRATES_IO_PROTOCOL}
 RUN set -eux; \
     if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
         sed -i \
-            -e "s|http://deb.debian.org/debian|https://${APT_MIRROR}/debian|g" \
-            -e "s|http://deb.debian.org/debian-security|https://${APT_MIRROR}/debian-security|g" \
+            -e "s|http://deb.debian.org/debian|http://${APT_MIRROR}/debian|g" \
+            -e "s|http://deb.debian.org/debian-security|http://${APT_MIRROR}/debian-security|g" \
             /etc/apt/sources.list.d/debian.sources; \
     fi; \
     apt-get update; \
@@ -46,8 +46,8 @@ ENV TZ=Asia/Shanghai \
 RUN set -eux; \
     if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
         sed -i \
-            -e "s|http://deb.debian.org/debian|https://${APT_MIRROR}/debian|g" \
-            -e "s|http://deb.debian.org/debian-security|https://${APT_MIRROR}/debian-security|g" \
+            -e "s|http://deb.debian.org/debian|http://${APT_MIRROR}/debian|g" \
+            -e "s|http://deb.debian.org/debian-security|http://${APT_MIRROR}/debian-security|g" \
             /etc/apt/sources.list.d/debian.sources; \
     fi; \
     apt-get update; \
