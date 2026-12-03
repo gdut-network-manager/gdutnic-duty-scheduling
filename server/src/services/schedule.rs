@@ -431,7 +431,7 @@ pub async fn check_in(
         return Err(AppError::bad_request("已超过签到时间，判定为旷班"));
     }
     let late_cutoff = start_dt + Duration::minutes(rules.late_minutes);
-    let status = if now > late_cutoff { "late" } else { "on_time" };
+    let status = if now > late_cutoff { "late" } else { "normal" };
     let checked_str = now.format("%Y-%m-%d %H:%M:%S").to_string();
 
     // Atomic conditional UPDATE prevents race/duplicate check-in
@@ -458,7 +458,7 @@ pub async fn check_in(
                 let nsid = ns.get_i64("id");
                 let (aff, _) = db
                     .execute(
-                        "UPDATE attendance SET checked_at=?, final_status='on_time' WHERE shift_id=? AND name=? AND checked_at IS NULL",
+                        "UPDATE attendance SET checked_at=?, final_status='normal' WHERE shift_id=? AND name=? AND checked_at IS NULL",
                         &[checked_str.clone().into(), nsid.into(), name.into()],
                     )
                     .await?;

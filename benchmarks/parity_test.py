@@ -222,7 +222,9 @@ def main() -> None:
         code, body = req_json(op_a, "GET", f"{base}/api/admin/about")
         assert code == 200 and body["version"] == "V2.2"
         code, body = req_json(op_a, "GET", f"{base}/api/admin/overview?month=2026-12")
-        assert code == 200 and "stats" in body and "shifts" in body
+        assert code == 200 and "stats" in body and "week" in body and "start" in body["week"] and "days" in body["week"] and "timeline" in body, body
+        code, body = req_json(op_a, "GET", f"{base}/api/admin/anomalies?weeks=2")
+        assert code == 200 and "start" in body and "end" in body and "late" in body and "absent" in body, body
         code, body = req_json(op_a, "GET", f"{base}/api/admin/members")
         assert code == 200 and len(body["members"]) == 2 and body["can_grant"] is True
         code, body = req_json(op_a, "GET", f"{base}/api/admin/permission-groups")

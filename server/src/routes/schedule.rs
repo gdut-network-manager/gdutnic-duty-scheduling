@@ -244,6 +244,7 @@ pub async fn admin_attendance_history(
 pub struct OverviewQuery {
     pub month: Option<String>,
     pub week: Option<String>,
+    pub weeks: Option<i64>,
 }
 
 pub async fn admin_overview(
@@ -269,7 +270,7 @@ pub async fn admin_anomalies(
     let rules = state.duty_settings.load();
     let clock = state.system_clock.load();
     Ok(Json(
-        overview::get_anomalies(&state.db, q.month.as_deref(), &rules, &clock).await?,
+        overview::get_anomalies(&state.db, q.weeks, &rules, &clock).await?,
     ))
 }
 

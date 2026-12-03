@@ -142,27 +142,38 @@ pub async fn build_report_preview(
     rules: &DutySettings,
     clock: &SystemClockState,
 ) -> AppResult<Value> {
-    let anomalies = get_anomalies(db, None, rules, clock).await?;
-    let month = anomalies["month"].as_str().unwrap_or("");
-    let items = anomalies["items"].as_array().cloned().unwrap_or_default();
-    let mut lines = vec![format!("GDUTNIC {month} 考勤异常汇总"), String::new()];
-    if items.is_empty() {
+    let anomalies = get_anomalies(db, Some(2), rules, clock).await?;
+    let start = anomalies["start"].as_str().unwrap_or("");
+    let end = anomalies["end"].as_str().unwrap_or("");
+    let late = anomalies["late"].as_array().cloned().unwrap_or_default();
+    let absent = anomalies["absent"].as_array().cloned().unwrap_or_default();
+    let mut lines = vec![format!("GDUTNIC 考勤异常汇总 ({start} 至 {end})"), String::new()];
+    if late.is_empty() && absent.is_empty() {
         lines.push("本期暂无迟到或旷班记录。".to_string());
     } else {
-        for item in &items {
+        for item in &late {
             lines.push(format!(
-                "- {}：迟到 {} 次，旷班 {} 次",
+                "- {}：迟到 {} 次",
                 item["name"].as_str().unwrap_or(""),
-                item["late"].as_i64().unwrap_or(0),
-                item["absent"].as_i64().unwrap_or(0),
+                item["count"].as_i64().unwrap_or(0),
+            ));
+        }
+        for item in &absent {
+            lines.push(format!(
+                "- {}：旷班 {} 次",
+                item["name"].as_str().unwrap_or(""),
+                item["count"].as_i64().unwrap_or(0),
             ));
         }
     }
     Ok(json!({
-        "month": month,
-        "subject": format!("GDUTNIC {month} 考勤汇总"),
+        "start": start,
+        "end": end,
+        "weeks": anomalies["weeks"],
+        "subject": format!("GDUTNIC 考勤汇总 ({start} 至 {end})"),
         "text": lines.join("\n"),
-        "items": items,
+        "late": late,
+        "absent": absent,
     }))
 }
 
