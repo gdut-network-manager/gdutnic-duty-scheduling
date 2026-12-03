@@ -286,7 +286,7 @@ def bench_long_poll(base_url: str, cookie: str, connections: int, hold_sec: floa
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", choices=["python", "rust"], required=True)
-    parser.add_argument("--rust-bin", default=str(ROOT / "server-rust/target/release/gdutnic-server"))
+    parser.add_argument("--rust-bin", default=str(ROOT / "server/target/release/gdutnic-server"))
     parser.add_argument("--duration", type=int, default=4, help="Seconds per oha run")
     parser.add_argument("--output", required=True, help="JSON output path")
     args = parser.parse_args()

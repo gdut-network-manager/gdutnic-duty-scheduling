@@ -50,4 +50,4 @@ output/
 /tests/
 
 # Rust build artifacts
-/server-rust/target/
+/server/target/
