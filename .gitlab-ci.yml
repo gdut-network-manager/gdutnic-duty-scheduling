@@ -23,6 +23,7 @@ variables:
   IMAGE_NAME: duty-scheduling
   CHART_NAME: duty-scheduling
   CHART_PROJECT: gdutnic-duty-scheduling/duty-scheduling-helm
+  DOCKERFILE: Dockerfile
 
 # 可选检查：未配置 SonarQube 变量时自动跳过。
 sonarqube-check:
@@ -100,7 +101,7 @@ docker-build-and-push:
         echo "镜像 ${IMAGE}:${TAG} 已存在，跳过构建。"
         echo "SKIP_DOCKER=true" >> build.env
       else
-        docker build --pull -t "${IMAGE}:${TAG}" -f Dockerfile .
+        docker build --pull -t "${IMAGE}:${TAG}" -f "${DOCKERFILE}" .
         docker tag "${IMAGE}:${TAG}" "${IMAGE}:latest"
         docker push "${IMAGE}:${TAG}"
         docker push "${IMAGE}:latest"

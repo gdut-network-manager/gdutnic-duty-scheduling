@@ -1,0 +1,776 @@
+use crate::auth::session::{save_idle_config, SessionIdleConfig};
+use crate::config::APP_VERSION;
+use crate::error::{AppError, AppResult};
+use crate::permissions;
+use crate::routes::helpers::{get_client_ip, require_admin, require_admin_perm};
+use crate::services::{
+    admin_store, data_admin, keycloak, member_store, operation_log, push_reports, settings, weekly,
+};
+use crate::state::AppState;
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+// ======================== Members & Student IDs ========================
+
+pub async fn admin_members_list(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "members").await?;
+    let accounts = member_store::list_accounts(&state.db, &state.root_admin).await?;
+    let groups = permissions::list_groups(&state.db).await?;
+    let can_grant = adm.is_root || adm.permissions.contains("permission_groups");
+    Ok(Json(json!({
+        "members": accounts,
+        "groups": groups,
+        "can_grant": can_grant,
+    })))
+}
+
+pub async fn admin_member_add(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "members").await?;
+    let can_grant = adm.is_root || adm.permissions.contains("permission_groups");
+    if !can_grant && permissions::default_group_is_privileged(&state.db).await? {
+        return Err(AppError::forbidden("默认权限组包含管理权限，无权创建账号"));
+    }
+    let username = body.get("username").and_then(Value::as_str).unwrap_or("");
+    let password = body.get("password").and_then(Value::as_str);
+    let sid = member_store::validate_student_id(body.get("student_id").unwrap_or(&Value::Null))?;
+    let group_id = body.get("group_id").and_then(Value::as_str);
+    if group_id.is_some() && !can_grant {
+        return Err(AppError::forbidden("无权指定权限组"));
+    }
+    member_store::create_member(&state.db, &state.root_admin, username, password, &sid, group_id)
+        .await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "新增成员", username.trim()).await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn admin_member_update(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "members").await?;
+    let username = body
+        .get("username")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if username.is_empty() {
+        return Err(AppError::bad_request("缺少用户名"));
+    }
+    let reset_pw = body
+        .get("reset_password")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if reset_pw && username == adm.username {
+        return Err(AppError::forbidden("不能重置自己的密码"));
+    }
+    if !permissions::may_manage_account(&state.db, &state.root_admin, &adm.username, username)
+        .await?
+    {
+        return Err(AppError::forbidden("无权管理该账号"));
+    }
+    let active = body.get("active").and_then(Value::as_bool);
+    member_store::update_member(&state.db, username, active, reset_pw).await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "更新成员状态", username).await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn admin_member_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "members").await?;
+    let username = body
+        .get("username")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if username == adm.username {
+        return Err(AppError::forbidden("不能删除当前登录账号"));
+    }
+    if !permissions::may_manage_account(&state.db, &state.root_admin, &adm.username, username)
+        .await?
+    {
+        return Err(AppError::forbidden("无权删除该账号"));
+    }
+    member_store::delete_member(&state.db, username).await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "删除成员", username).await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn admin_member_permissions(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "members").await?;
+    if !adm.is_root && !adm.permissions.contains("permission_groups") {
+        return Err(AppError::forbidden("需要权限组管理权限"));
+    }
+    let username = body
+        .get("username")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let group_id = body
+        .get("group_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if state.root_admin.is_root(username) {
+        return Err(AppError::forbidden("不能修改原始管理员的权限组"));
+    }
+    member_store::set_member_group(&state.db, username, group_id).await?;
+    let _ = operation_log::record(
+        &state.db,
+        &adm.username,
+        "admin",
+        "修改成员权限组",
+        &format!("{username} -> {group_id}"),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn admin_member_student_id(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "members").await?;
+    let username = body
+        .get("username")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if !permissions::may_manage_account(&state.db, &state.root_admin, &adm.username, username)
+        .await?
+    {
+        return Err(AppError::forbidden("无权修改该成员编号"));
+    }
+    let sid = member_store::validate_student_id(body.get("student_id").unwrap_or(&Value::Null))?;
+    member_store::set_member_student_id(&state.db, &state.root_admin, username, &sid).await?;
+    let _ = operation_log::record(
+        &state.db,
+        &adm.username,
+        "admin",
+        "修改成员编号",
+        &format!("{username} -> {sid}"),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn admin_member_sso_unlink(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "members").await?;
+    let username = body
+        .get("username")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if !permissions::may_manage_account(&state.db, &state.root_admin, &adm.username, username)
+        .await?
+    {
+        return Err(AppError::forbidden("无权解绑该账号 SSO"));
+    }
+    keycloak::unlink_member_sso(&state.db, username).await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "解绑成员 SSO", username).await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn admin_members_provision(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin(&state, &headers).await?;
+    if !adm.is_root
+        && !adm.permissions.contains("members")
+        && !adm.permissions.contains("weekly")
+    {
+        return Err(AppError::forbidden("无权补齐成员账号"));
+    }
+    if !adm.is_root
+        && !adm.permissions.contains("permission_groups")
+        && permissions::default_group_is_privileged(&state.db).await?
+    {
+        return Err(AppError::forbidden("默认权限组包含管理权限，无权补齐账号"));
+    }
+    let roster = weekly::load_roster(&state.db, &state.cfg.data_dir).await?;
+    let names = weekly::extract_roster_names(&roster);
+    let created = member_store::create_missing_members(&state.db, &state.root_admin, &names).await?;
+    let _ = operation_log::record(
+        &state.db,
+        &adm.username,
+        "admin",
+        "补齐名单账号",
+        &format!("新增 {} 个", created.len()),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "created": created })))
+}
+
+pub async fn admin_members_cleanup(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "members").await?;
+    let roster = weekly::load_roster(&state.db, &state.cfg.data_dir).await?;
+    let keep: std::collections::HashSet<String> =
+        weekly::extract_roster_names(&roster).into_iter().collect();
+    let accounts = member_store::list_accounts(&state.db, &state.root_admin).await?;
+    let mut removed = Vec::new();
+    for a in accounts {
+        let u = a["username"].as_str().unwrap_or("");
+        let is_adm = a["is_admin"].as_bool().unwrap_or(false);
+        if !keep.contains(u) && !is_adm && u != adm.username {
+            let _ = member_store::delete_member(&state.db, u).await;
+            removed.push(u.to_string());
+        }
+    }
+    let _ = operation_log::record(
+        &state.db,
+        &adm.username,
+        "admin",
+        "清理非名单成员",
+        &format!("清理 {} 个", removed.len()),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "removed": removed })))
+}
+
+pub async fn export_student_ids(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    require_admin_perm(&state, &headers, "members").await?;
+    let bytes = member_store::export_student_ids_csv(&state.db, &state.root_admin).await?;
+    Ok((
+        StatusCode::OK,
+        [
+            (http::header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                http::header::CONTENT_DISPOSITION,
+                "attachment; filename=\"member-student-ids.csv\"",
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+pub async fn import_student_ids(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "members").await?;
+    let res =
+        member_store::import_student_ids_csv(&state.db, &state.root_admin, &adm.username, &body)
+            .await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "导入学号名单", "").await;
+    Ok(Json(res))
+}
+
+pub async fn replace_student_ids(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "members").await?;
+    let items = body
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| AppError::bad_request("缺少替换列表"))?;
+    let mut updated = 0usize;
+    for item in items {
+        let u = item
+            .get("username")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let sid = member_store::validate_student_id(
+            item.get("incoming")
+                .or_else(|| item.get("student_id"))
+                .unwrap_or(&Value::Null),
+        )?;
+        if !permissions::may_manage_account(&state.db, &state.root_admin, &adm.username, u).await? {
+            return Err(AppError::forbidden(format!("无权修改 {u}")));
+        }
+        member_store::set_member_student_id(&state.db, &state.root_admin, u, &sid).await?;
+        updated += 1;
+    }
+    let _ = operation_log::record(
+        &state.db,
+        &adm.username,
+        "admin",
+        "确认替换学号冲突",
+        &format!("更新 {updated} 条"),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "updated": updated })))
+}
+
+// ======================== Permission Groups ========================
+
+pub async fn permission_groups_list(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    require_admin_perm(&state, &headers, "permission_groups").await?;
+    let groups = permissions::list_groups(&state.db).await?;
+    Ok(Json(json!({
+        "groups": groups,
+        "tree": permissions::permission_tree_json(),
+    })))
+}
+
+pub async fn permission_group_create(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "permission_groups").await?;
+    let name = body.get("name").and_then(Value::as_str).unwrap_or("");
+    let perms: Vec<String> = body
+        .get("permissions")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    let grp = permissions::create_group(&state.db, name, &perms).await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "新增权限组", &grp.name).await;
+    Ok(Json(json!({ "ok": true, "group": grp })))
+}
+
+pub async fn permission_group_update(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(group_id): Path<String>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "permission_groups").await?;
+    let name = body.get("name").and_then(Value::as_str);
+    let perms: Option<Vec<String>> = body.get("permissions").and_then(Value::as_array).map(|a| {
+        a.iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect()
+    });
+    let grp = permissions::update_group(&state.db, &group_id, name, perms.as_deref()).await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "修改权限组", &grp.name).await;
+    Ok(Json(json!({ "ok": true, "group": grp })))
+}
+
+pub async fn permission_group_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(group_id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "permission_groups").await?;
+    permissions::delete_group(&state.db, &group_id).await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "删除权限组", &group_id).await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ======================== Settings: Rules, Clock, Checkin-Access, Session-Timeout, SMTP, SSO, Push ========================
+
+pub async fn admin_rules_get(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    require_admin_perm(&state, &headers, "rules").await?;
+    let r = state.duty_settings.load();
+    Ok(Json(json!(*r)))
+}
+
+pub async fn admin_rules_save(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "rules").await?;
+    let saved = settings::save_duty_settings(&state.db, &state.duty_settings, &body).await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "修改值班规则", "").await;
+    Ok(Json(json!({ "ok": true, "rules": saved })))
+}
+
+pub async fn admin_clock_get(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    require_admin_perm(&state, &headers, "clock").await?;
+    Ok(Json(state.system_clock.load().public_json()))
+}
+
+pub async fn admin_clock_save(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "clock").await?;
+    let saved = settings::save_system_clock(&state.db, &state.system_clock, &body).await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "修改系统时间", &saved.mode).await;
+    Ok(Json(json!({ "ok": true, "clock": saved.public_json() })))
+}
+
+pub async fn network_access_status(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    peer: ConnectInfo<SocketAddr>,
+) -> Json<Value> {
+    let ip = get_client_ip(&state, &headers, peer);
+    Json(state.checkin_access.load().status_json(&ip))
+}
+
+pub async fn admin_checkin_access_get(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    peer: ConnectInfo<SocketAddr>,
+) -> AppResult<Json<Value>> {
+    require_admin_perm(&state, &headers, "checkin_manage").await?;
+    let ip = get_client_ip(&state, &headers, peer);
+    let cfg = state.checkin_access.load();
+    let mut val = cfg.to_json();
+    val["current"] = cfg.status_json(&ip);
+    Ok(Json(val))
+}
+
+pub async fn admin_checkin_access_save(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    peer: ConnectInfo<SocketAddr>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "checkin_manage").await?;
+    let saved = settings::save_checkin_access(&state.db, &state.checkin_access, &body).await?;
+    let ip = get_client_ip(&state, &headers, peer);
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "修改打卡网络设置", "").await;
+    let mut val = saved.to_json();
+    val["ok"] = json!(true);
+    val["current"] = saved.status_json(&ip);
+    Ok(Json(val))
+}
+
+pub async fn admin_session_timeout_get(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    require_admin_perm(&state, &headers, "rules").await?;
+    Ok(Json(json!(*state.session_idle.load())))
+}
+
+pub async fn admin_session_timeout_save(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<SessionIdleConfig>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "rules").await?;
+    let saved = save_idle_config(&state.db, &state.session_idle, body).await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "修改会话超时设置", "").await;
+    Ok(Json(json!({ "ok": true, "settings": saved })))
+}
+
+pub async fn admin_smtp_get(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    require_admin_perm(&state, &headers, "smtp").await?;
+    let cfg = admin_store::load_smtp_config(&state.db).await?;
+    Ok(Json(admin_store::smtp_masked_json(&cfg)))
+}
+
+pub async fn admin_smtp_save(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "smtp").await?;
+    let cfg = admin_store::save_smtp_config(&state.db, &body).await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "保存 SMTP 配置", &cfg.host).await;
+    Ok(Json(admin_store::smtp_masked_json(&cfg)))
+}
+
+pub async fn admin_smtp_test(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "smtp").await?;
+    let to = body.get("to").and_then(Value::as_str).unwrap_or("").trim();
+    let cfg = admin_store::load_smtp_config(&state.db).await?;
+    push_reports::send_email(&cfg, to, "GDUTNIC 排班签到测试邮件", "SMTP 发信配置测试成功。").await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "发送测试邮件", to).await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn admin_sso_get(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    require_admin_perm(&state, &headers, "sso").await?;
+    Ok(Json(state.sso_settings.load().masked_json()))
+}
+
+pub async fn admin_sso_save(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "sso").await?;
+    let saved = settings::save_sso_settings(&state.db, &state.sso_settings, &body).await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "修改 SSO 配置", "").await;
+    Ok(Json(saved.masked_json()))
+}
+
+pub async fn admin_sso_test(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> AppResult<Json<Value>> {
+    require_admin_perm(&state, &headers, "sso").await?;
+    let issuer = body
+        .and_then(|Json(v)| v.get("issuer").and_then(Value::as_str).map(String::from))
+        .unwrap_or_else(|| state.sso_settings.load().issuer.clone());
+    if issuer.trim().is_empty() {
+        return Err(AppError::bad_request("请填写 Issuer 地址"));
+    }
+    let disc = state
+        .oidc_cache
+        .get_discovery(&state.http_client, &issuer, true)
+        .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "issuer": disc.issuer,
+        "authorization_endpoint": disc.authorization_endpoint,
+        "token_endpoint": disc.token_endpoint,
+        "jwks_uri": disc.jwks_uri,
+    })))
+}
+
+pub async fn admin_push_get(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    require_admin_perm(&state, &headers, "push").await?;
+    Ok(Json(push_reports::get_push_status(&state.db).await?))
+}
+
+pub async fn admin_push_save(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "push").await?;
+    push_reports::save_push_config(&state.db, &body).await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "保存消息推送设置", "").await;
+    Ok(Json(push_reports::get_push_status(&state.db).await?))
+}
+
+pub async fn admin_push_preview(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    require_admin_perm(&state, &headers, "push").await?;
+    let rules = state.duty_settings.load();
+    let clock = state.system_clock.load();
+    Ok(Json(
+        push_reports::build_report_preview(&state.db, &rules, &clock).await?,
+    ))
+}
+
+// ======================== Logs, Data Admin, Legacy Users & About ========================
+
+#[derive(Deserialize)]
+pub struct LogQuery {
+    #[serde(default = "default_page")]
+    pub page: i64,
+    #[serde(default = "default_page_size")]
+    pub page_size: i64,
+    pub actor: Option<String>,
+    pub action: Option<String>,
+    pub q: Option<String>,
+}
+fn default_page() -> i64 {
+    1
+}
+fn default_page_size() -> i64 {
+    50
+}
+
+pub async fn admin_logs(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<LogQuery>,
+) -> AppResult<Json<Value>> {
+    require_admin_perm(&state, &headers, "logs").await?;
+    Ok(Json(
+        operation_log::list_entries(
+            &state.db,
+            q.page,
+            q.page_size,
+            q.actor.as_deref(),
+            q.action.as_deref(),
+            q.q.as_deref(),
+        )
+        .await?,
+    ))
+}
+
+pub async fn admin_data_tables(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    require_admin_perm(&state, &headers, "data").await?;
+    let tables = data_admin::list_tables(&state.db).await?;
+    Ok(Json(json!({ "tables": tables })))
+}
+
+#[derive(Deserialize)]
+pub struct DataPreviewQuery {
+    #[serde(default = "default_page")]
+    pub page: i64,
+    #[serde(default = "default_page_size")]
+    pub page_size: i64,
+}
+
+pub async fn admin_data_preview(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(q): Query<DataPreviewQuery>,
+) -> AppResult<Json<Value>> {
+    require_admin_perm(&state, &headers, "data").await?;
+    Ok(Json(
+        data_admin::preview_table(&state.db, &name, q.page, q.page_size).await?,
+    ))
+}
+
+pub async fn admin_data_update(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "data").await?;
+    let key = body.get("key").ok_or_else(|| AppError::bad_request("缺少 key"))?;
+    let values = body.get("values").ok_or_else(|| AppError::bad_request("缺少 values"))?;
+    data_admin::update_row(&state.db, &name, key, values).await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "修改数据表记录", &name).await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn admin_data_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "data").await?;
+    let key = body.get("key").unwrap_or(&body);
+    let n = data_admin::delete_row(&state.db, &name, key).await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "删除数据表记录", &name).await;
+    Ok(Json(json!({ "ok": true, "deleted": n })))
+}
+
+pub async fn admin_data_delete_many(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "data").await?;
+    let keys = body
+        .get("keys")
+        .and_then(Value::as_array)
+        .ok_or_else(|| AppError::bad_request("缺少 keys"))?;
+    let mut deleted = 0u64;
+    for k in keys {
+        deleted += data_admin::delete_row(&state.db, &name, k).await?;
+    }
+    let _ = operation_log::record(
+        &state.db,
+        &adm.username,
+        "admin",
+        "批量删除数据表记录",
+        &format!("{name} ({deleted} 条)"),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "deleted": deleted })))
+}
+
+pub async fn admin_about(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin(&state, &headers).await?;
+    let guide = state.wiki.for_permissions(&adm.permissions, adm.is_root);
+    Ok(Json(json!({
+        "version": APP_VERSION,
+        "guide": guide,
+    })))
+}
+
+// Legacy /api/admin/users endpoints
+pub async fn admin_users_list(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    require_admin_perm(&state, &headers, "members").await?;
+    let users = admin_store::list_legacy_users(&state.db).await?;
+    Ok(Json(json!({ "users": users })))
+}
+
+pub async fn admin_users_add(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "members").await?;
+    let u = body.get("username").and_then(Value::as_str).unwrap_or("");
+    let p = body.get("password").and_then(Value::as_str).unwrap_or("");
+    admin_store::add_legacy_user(&state.db, u, p).await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "新增管理员", u).await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn admin_users_update(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "members").await?;
+    let u = body.get("username").and_then(Value::as_str).unwrap_or("");
+    let p = body.get("password").and_then(Value::as_str).unwrap_or("");
+    admin_store::update_legacy_user(&state.db, u, p).await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "修改管理员密码", u).await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn admin_users_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let adm = require_admin_perm(&state, &headers, "members").await?;
+    let u = body.get("username").and_then(Value::as_str).unwrap_or("");
+    admin_store::delete_legacy_user(&state.db, u).await?;
+    let _ = operation_log::record(&state.db, &adm.username, "admin", "删除管理员", u).await;
+    Ok(Json(json!({ "ok": true })))
+}

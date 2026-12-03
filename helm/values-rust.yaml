@@ -1,0 +1,32 @@
+# Helm values override for the Rust backend (`Dockerfile.rust`).
+# Usage: helm upgrade --install duty-scheduling ./helm -f helm/values.yaml -f helm/values-rust.yaml
+
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "50025"
+  prometheus.io/path: "/metrics"
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+
+# Initial Kubernetes test profile (adjust after cluster soak testing)
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    cpu: "1"
+    memory: 256Mi
+
+environment:
+  RUST_LOG: "gdutnic_server=info,tower_http=warn"
+  DB_MAX_CONNECTIONS: "16"
+  DB_MIN_CONNECTIONS: "2"
+  METRICS_ENABLED: "1"
