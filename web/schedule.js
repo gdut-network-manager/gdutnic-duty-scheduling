@@ -6,8 +6,8 @@ let clockSkew = 0;
 const clockNow = () => Date.now() + clockSkew;
 window.clockNow = clockNow;
 function syncClock(info) {
-  if (!info || !info.current) return;
-  const server = Date.parse(info.current);
+  if (!info) return;
+  const server = Number.isFinite(info.timestamp) ? info.timestamp * 1000 : Date.parse(info.current);
   if (!Number.isFinite(server)) return;
   clockSkew = server - Date.now();
   // Let the timeline redraw immediately instead of waiting for its next rebuild tick.
@@ -17,6 +17,7 @@ window.syncClock = syncClock;
 const today = () => new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(clockNow()));
 let member = null;
 let items = [], editing = null, editingSpecial = null, generation = 0, rules = null;
+const pendingCheckins = new Map();
 async function api(url, method='GET', body) {
   const r = await fetch(url, {method, headers:body ? {'Content-Type':'application/json'} : {}, body:body ? JSON.stringify(body) : undefined});
   const data = await r.json();
@@ -52,9 +53,8 @@ async function load() {
     const data=await api('/api/member/schedules?day='+encodeURIComponent(dayInput().value));
     if(token !== generation)return;
     // Defence in depth for members even if an admin cookie is also present in the browser.
-    const visible = admin ? data.items : data.items.filter(s => s.members.some(m => m.name === member?.username));
-    syncClock(data.now);
-    window.setNetworkAccess?.(data.network_access);
+    const visible = data.shifts.filter(s => s.members.some(m => m.name === member?.username));
+    syncClock(data.clock);
     items=visible; rules=data.rules; window.updateShiftTimeline(items); render(); $('status').textContent='';
   } catch(e) { if(token===generation){ $('shifts').replaceChildren(); $('status').textContent=e.message; if(!admin && e.status===401)await bootMember(); } }
 }
@@ -89,48 +89,67 @@ function render(changedIds = null) {
       const own = s.members.find(m=>m.name === member?.username);
       if (!own) { card.append(el('p','','此班次未安排你值班。')); mountShiftCard(card); continue; }
       const form=el('form','check-form');
-      // Attendance uses its own copy and green hover state.
-      const {btn: submit, text: submitText} = window.animatedButton('确认签到', '确认签到',
-        async (button, label) => {
-          button.classList.add('is-submitting');
-          button.disabled = true;
-          try {
-            await api(`/api/schedules/${s.id}/check-in`,'POST');
-            label.textContent = '已签到';
-            await playRegistrationAnimation(button);
-            $('status').textContent = '';
-            setTimeout(() => load(), 900);
-          } catch (err) {
-            button.classList.remove('registered');
-            $('status').textContent = err.message;
-            button.disabled = false;
-            window.applyNetworkButton?.(button, 'checkin', label);
-            if (err.status === 403) await window.refreshNetworkAccess?.();
-          } finally {
-            button.classList.remove('is-submitting');
-          }
-        }, 'check-in-button');
       if (own.checked_at) {
+        const {btn: submit} = window.animatedButton('已签到', '已签到', () => {}, 'check-in-button');
         submit.classList.add('registered');
         submit.disabled = true;
         submit.setAttribute('aria-disabled', 'true');
-        submitText.textContent = '已签到';
         form.append(submit);
         card.append(form);
         mountShiftCard(card);
         continue;
       }
-      // Mirror the server window: opens early_minutes before start and closes at end.
-      const range=window.ShiftTimeline.interval(s);
-      const window_ms={early:(rules?.early_minutes ?? 10)*60000, late:(rules?.late_minutes ?? 15)*60000, absent:(rules?.absent_minutes ?? 30)*60000};
-      window.syncCheckInButton(submit, submitText, range, window_ms, clockNow());
-      submit.classList.toggle('is-locked', submit.disabled);
       form.dataset.shiftId=String(s.id);
-      form.append(submit);
-      form.onsubmit = event => { event.preventDefault(); submit.click(); };
+      const dual = window.networkAccess?.location === true;
+      for (const method of dual ? ['ip', 'location'] : ['ip']) {
+        const title = method === 'location' ? '定位签到' : dual ? 'IP 签到' : '确认签到';
+        const {btn} = window.animatedButton(title, title, () => submitCheckin(s, method), 'check-in-button');
+        btn.dataset.method = method;
+        btn.dataset.label = title;
+        form.append(btn);
+      }
+      if (dual) {
+        const cancel = button('取消取位', 'secondary', () => {
+          pendingCheckins.delete(s.id);
+          updateCheckInButtons();
+        });
+        cancel.dataset.cancelLocation = '';
+        cancel.hidden = true;
+        form.append(cancel);
+      }
+      form.onsubmit = event => event.preventDefault();
       card.append(form);
+      if (dual) card.append(el('p', 'hint', '任选一种方式。仅点击定位签到时获取一次位置，不保存坐标。'));
     }
     mountShiftCard(card);
+  }
+  updateCheckInButtons();
+}
+async function submitCheckin(shift, method) {
+  if (pendingCheckins.has(shift.id)) return;
+  const operation = {locating: method === 'location'};
+  pendingCheckins.set(shift.id, operation);
+  updateCheckInButtons();
+  try {
+    const body = {method};
+    if (operation.locating) {
+      body.reading = await readCheckinLocation();
+      if (pendingCheckins.get(shift.id) !== operation) return;
+      operation.locating = false;
+      updateCheckInButtons();
+    }
+    const result = await api(`/api/schedules/${shift.id}/check-in`, 'POST', body);
+    const own = items.find(s => s.id === shift.id)?.members.find(m => m.name === member.username);
+    if (own) own.checked_at = result.checked_at;
+    render(new Set([shift.id]));
+    await load();
+  } catch (err) {
+    if (pendingCheckins.get(shift.id) !== operation) return;
+    $('status').textContent = err.message;
+    if (err.status === 403) await window.refreshNetworkAccess?.();
+  } finally {
+    if (pendingCheckins.get(shift.id) === operation) pendingCheckins.delete(shift.id);
+    updateCheckInButtons();
   }
 }
 function openEditor(s){editing=s?s.id:null;editingSpecial=null;const f=$('shiftForm');f.reset();$('formStatus').textContent='';$('editorTitle').textContent=s?'编辑班次':'新增班次';for(const key of ['day','start','end','note'])f.elements[key].value=s?s[key]:(key==='day'?dayInput().value:'');f.elements.members.value=s?s.members.map(m=>m.name).join('\n'):'';$('editor').showModal();}
@@ -143,10 +162,10 @@ if($('day')){$('day').value=today();$('day').onchange=load;}if(admin){
   $('logout').onclick = () => logout('admin');
   async function boot(){try{const state=await api('/api/admin/status');
     if (!state.logged_in) { location.reload(); return; }
-    window.isRootAdmin = !!state.root;
+    window.isRootAdmin = !!state.is_root;
     if ($('rootPasswordForm')) $('rootPasswordForm').hidden = !state.root;
     // Older backends do not send `permissions`; treat that as full access rather than hiding every menu.
-    syncClock(state.now);
+    syncClock(state.clock);
     window.adminPermissions = state.logged_in && Array.isArray(state.permissions) ? state.permissions : null;
     window.canEditAttendance = !Array.isArray(window.adminPermissions)
       || window.adminPermissions.includes('attendance_edit');
@@ -164,12 +183,25 @@ if($('day')){$('day').value=today();$('day').onchange=load;}if(admin){
 }else bootMember();
 function updateCheckInButtons() {
   for(const form of document.querySelectorAll('#shifts .check-form')) {
-    const button=form.querySelector('button'), shift=items.find(s=>String(s.id)===form.dataset.shiftId);
-    const label=form.querySelector('.animated-button .text');
-    if(button && label && shift && !button.classList.contains('registered') && !button.classList.contains('is-submitting')) {
-      syncCheckInButton(button, label, window.ShiftTimeline.interval(shift), {
-        early:(rules?.early_minutes ?? 10)*60000, late:(rules?.late_minutes ?? 15)*60000, absent:(rules?.absent_minutes ?? 30)*60000}, clockNow());
-      if(!button.classList.contains('registered')) button.classList.toggle('is-locked', button.disabled);
+    const shift = items.find(s => String(s.id) === form.dataset.shiftId);
+    if (!shift) continue;
+    const range = window.ShiftTimeline.interval(shift);
+    const now = clockNow();
+    const inWindow = canCheckIn(range, {early:(rules?.early_minutes ?? 15)*60000}, now)
+      && now < range.start + (rules?.absent_minutes ?? 30)*60000;
+    const busy = pendingCheckins.get(shift.id);
+    const cancel = form.querySelector('[data-cancel-location]');
+    if (cancel) cancel.hidden = !busy?.locating;
+    for (const button of form.querySelectorAll('[data-method]')) {
+      const label = button.querySelector('.text');
+      const granted = window.memberPermissions?.has('duty');
+      const location = button.dataset.method === 'location';
+      const available = location ? window.networkAccess.location : window.networkAccess.checkin;
+      button.disabled = !!busy || !granted || !inWindow || !available;
+      button.classList.toggle('is-locked', button.disabled);
+      label.textContent = busy ? (busy.locating ? '正在定位…' : '正在签到…') : button.dataset.label;
+      button.title = !granted ? '暂无打卡权限' : !inWindow ? '未在签到时间内' : !available ? '当前网络不可用' : '';
+      if (!busy && button.disabled) label.textContent = `${button.dataset.label} · ${button.title}`;
     }
   }
 }
@@ -188,11 +220,11 @@ async function refreshMemberCheckinState() {
     const wasDutyHidden = $('dutyPage').hidden;
     const previousPermissions = [...(window.memberPermissions || [])].sort().join(',');
     const pageChanged = applyMemberPermissions(state.permissions || []);
-    syncClock(state.now);
+    syncClock(state.clock);
     rules = state.rules;
-    window.setNetworkAccess?.(state.network_access);
-    if (previousAccess && state.network_access &&
-        (previousAccess.checkin !== state.network_access.checkin || previousAccess.field !== state.network_access.field)) {
+    window.setNetworkAccess?.(state.network);
+    if (previousAccess && state.network &&
+        ['checkin','field','location'].some(key => previousAccess[key] !== state.network[key])) {
       window.dispatchEvent(new Event('network-access-change'));
     }
     const ledgerAccessChanged = $('opinionsTab').classList.contains('active') &&
@@ -227,11 +259,11 @@ async function bootMember() {
   try {
     const state = await api('/api/member/status');
     if (!state.logged_in) { $('workspace').hidden = true; location.reload(); return; }
-    window.setNetworkAccess?.(state.network_access);
+    window.setNetworkAccess?.(state.network);
     rules = state.rules;
     member = state;
     $('workspace').hidden = false;
-    syncClock(state.now);
+    syncClock(state.clock);
     if ($('memberGreeting')) $('memberGreeting').textContent = member.username+'，欢迎回来';
     applyMemberPermissions(state.permissions || []);
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadCurrentMemberPage, {once:true});
@@ -335,12 +367,11 @@ window.refreshMemberAttendance = async () => {
   const token = ++generation;
   const data = await api('/api/member/schedules?day=' + encodeURIComponent(dayInput().value));
   if (token !== generation || !member || $('dutyPage').hidden) return;
-  const visible = data.items.filter(s => s.members.some(m => m.name === member.username));
+  const visible = data.shifts.filter(s => s.members.some(m => m.name === member.username));
   const before = new Map(items.map(s => [s.id, JSON.stringify(s)]));
   const changed = new Set(visible.filter(s => before.get(s.id) !== JSON.stringify(s)).map(s => s.id));
   const sameShifts = items.length === visible.length && visible.every(s => before.has(s.id));
-  syncClock(data.now);
-  window.setNetworkAccess?.(data.network_access);
+  syncClock(data.clock);
   rules = data.rules; items = visible;
   if (!sameShifts) render();
   else if (changed.size) render(changed);

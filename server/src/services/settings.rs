@@ -1,4 +1,5 @@
 use crate::db::DbPool;
+use super::checkin_location::LocationSettings;
 use crate::error::{AppError, AppResult};
 use arc_swap::ArcSwap;
 use chrono::{DateTime, Duration, NaiveDateTime, TimeZone, Utc};
@@ -272,6 +273,7 @@ impl ParsedAccessRule {
 pub struct CheckinAccessConfig {
     pub checkin: ParsedAccessRule,
     pub field: ParsedAccessRule,
+    pub location: LocationSettings,
 }
 
 impl CheckinAccessConfig {
@@ -279,6 +281,7 @@ impl CheckinAccessConfig {
         json!({
             "checkin": self.checkin.to_json(),
             "field": self.field.to_json(),
+            "location": self.location,
         })
     }
 
@@ -286,6 +289,7 @@ impl CheckinAccessConfig {
         json!({
             "ip": host,
             "checkin": self.checkin.is_allowed(host),
+            "location": self.location.enabled,
             "field": self.field.is_allowed(host),
         })
     }
@@ -349,29 +353,36 @@ pub fn normalize_checkin_access(body: &Value) -> AppResult<CheckinAccessConfig> 
         body.get("field")
             .ok_or_else(|| AppError::bad_request("请填写打卡管理设置"))?,
     )?;
-    Ok(CheckinAccessConfig { checkin, field })
+    let location: LocationSettings = match body.get("location") {
+        Some(v) => serde_json::from_value(v.clone()).map_err(|_| AppError::bad_request("定位设置格式无效"))?,
+        None => LocationSettings::default(), // Existing IP-only installations.
+    };
+    location.validate()?;
+    if location.enabled && (checkin.mode != "allow" || checkin.parsed.is_empty()) {
+        return Err(AppError::bad_request("启用双方式签到需要非空的值班室 IP 允许名单"));
+    }
+    Ok(CheckinAccessConfig { checkin, field, location })
 }
 
-pub async fn load_checkin_access(db: &DbPool) -> CheckinAccessConfig {
-    if let Ok(Some(raw)) = db.get_setting("checkin_access").await {
-        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-            if let Ok(cfg) = normalize_checkin_access(&val) {
-                return cfg;
-            }
-        }
+pub async fn load_checkin_access(db: &DbPool) -> AppResult<CheckinAccessConfig> {
+    if let Some(raw) = db.get_setting("checkin_access").await? {
+        let val = serde_json::from_str(&raw).map_err(|_| AppError::internal("打卡设置读取失败"))?;
+        return normalize_checkin_access(&val);
     }
-    CheckinAccessConfig::default()
+    Ok(CheckinAccessConfig::default())
 }
 
 pub async fn save_checkin_access(
     db: &DbPool,
-    cache: &ArcSwap<CheckinAccessConfig>,
     body: &Value,
 ) -> AppResult<CheckinAccessConfig> {
-    let cfg = normalize_checkin_access(body)?;
+    let mut body = body.clone();
+    if body.is_object() && body.get("location").is_none() {
+        body["location"] = json!(load_checkin_access(db).await?.location);
+    }
+    let cfg = normalize_checkin_access(&body)?;
     let raw = serde_json::to_string(&cfg.to_json()).map_err(|e| AppError::internal(e.to_string()))?;
     db.upsert_setting("checkin_access", &raw).await?;
-    cache.store(Arc::new(cfg.clone()));
     Ok(cfg)
 }
 

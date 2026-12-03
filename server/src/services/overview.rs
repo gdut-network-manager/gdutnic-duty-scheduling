@@ -140,6 +140,7 @@ pub async fn get_overview(
                 json!({
                     "name": m.name,
                     "checked_at": m.checked_at,
+                    "checkin_method": m.checkin_method,
                     "status": st,
                     "status_override": m.status_override,
                 })
@@ -154,6 +155,7 @@ pub async fn get_overview(
             "note": r.get_str("note"),
             "special": r.get_i64("special"),
             "slot": r.0.get("slot").cloned().unwrap_or(Value::Null),
+            "weekly_slot": r.0.get("slot"),
             "members": members,
         }));
     }
@@ -214,13 +216,36 @@ pub async fn get_overview(
     }
 
     let total = on_time + late + absent + pending + unconfirmed;
+    // Supply the week board used to open individual attendance records in the workspace.
+    let monday = week_anchor - Duration::days(i64::from(week_anchor.weekday().num_days_from_monday()));
+    let current = week_bounds(now.date_naive()).0;
+    let span = db.fetch_optional("SELECT MIN(day) AS first, MAX(day) AS last FROM shifts", &[]).await?;
+    let first = span.as_ref().and_then(|r| r.get_opt_str("first")).unwrap_or_else(|| current.clone());
+    let last = span.as_ref().and_then(|r| r.get_opt_str("last")).unwrap_or_else(|| current.clone());
+    let days: Vec<_> = (0..7).map(|weekday| {
+        let day = (monday + Duration::days(weekday)).to_string();
+        let shifts: Vec<_> = week_shifts.iter().filter(|s| s["day"] == day).collect();
+        json!({"day": day, "weekday": weekday, "shifts": shifts})
+    }).collect();
+    let today = clock.today_str();
+    let timeline = crate::services::schedule::list_day(db, &today, None, rules, clock).await?;
+    let members = week_shifts.iter().filter_map(|s| s["members"].as_array()).flatten();
+    let decided = on_time + late + absent;
     Ok(json!({
         "month": month,
+        "today": today,
+        "timeline": timeline,
+        "week": {"days": days, "start": w_start, "end": w_end, "current": current,
+                 "previous": (first < w_start || current < w_start).then(|| (monday - Duration::weeks(1)).to_string()),
+                 "next": (last > w_end || current > w_end).then(|| (monday + Duration::weeks(1)).to_string()),
+                 "shifts": week_shifts.len(), "people": members.clone().count(),
+                 "checked": members.filter(|m| m["checked_at"].is_string()).count()},
         "week_start": w_start,
         "week_end": w_end,
         "stats": {
             "total": total,
             "on_time": on_time,
+            "rate": (decided > 0).then(|| (1000.0 * on_time as f64 / decided as f64).round() / 10.0),
             "late": late,
             "absent": absent,
             "pending": pending,

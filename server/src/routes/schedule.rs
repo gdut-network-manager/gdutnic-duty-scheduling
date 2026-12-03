@@ -5,7 +5,7 @@ use crate::routes::helpers::{
     resolve_member,
 };
 use crate::services::{
-    field_duty, member_store, operation_log, overview, schedule, swaps, weekly,
+    checkin_location::Reading, field_duty, member_store, operation_log, overview, schedule, settings, swaps, weekly,
 };
 use crate::state::AppState;
 use axum::extract::{ConnectInfo, Path, Query, State};
@@ -87,22 +87,46 @@ pub async fn schedule_check_in(
     headers: HeaderMap,
     peer: ConnectInfo<SocketAddr>,
     Path(shift_id): Path<i64>,
+    body: bytes::Bytes,
 ) -> AppResult<Json<Value>> {
     let mem = require_member_perm(&state, &headers, "duty").await?;
     let ip = get_client_ip(&state, &headers, peer);
-    if !state.checkin_access.load().checkin.is_allowed(&ip) {
-        return Err(AppError::forbidden("当前网络不允许打卡，请连接校内网络"));
+    #[derive(Deserialize)]
+    #[serde(tag = "method", rename_all = "lowercase", deny_unknown_fields)]
+    enum CheckinRequest {
+        Ip,
+        Location { reading: Reading },
     }
+    let request = if body.is_empty() {
+        CheckinRequest::Ip
+    } else {
+        let content_type = headers.get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()).and_then(|v| v.split(';').next());
+        if content_type != Some("application/json") {
+            return Err(AppError::UnsupportedMediaType("签到数据必须为 JSON".into()));
+        }
+        serde_json::from_slice(&body).map_err(|_| AppError::bad_request("签到请求格式无效，请重新签到"))?
+    };
+    let cfg = settings::load_checkin_access(&state.db).await?;
+    let method = match request {
+        CheckinRequest::Ip if cfg.checkin.is_allowed(&ip) => "ip",
+        CheckinRequest::Ip => return Err(AppError::forbidden("当前网络不允许 IP 签到，请连接值班室网络")),
+        CheckinRequest::Location { reading } => {
+            cfg.location.verify(&reading, chrono::Utc::now().timestamp_millis())?;
+            "location"
+        }
+    };
     let rules = state.duty_settings.load();
     let clock = state.system_clock.load();
-    let res = schedule::check_in(&state.db, shift_id, &mem.username, &rules, &clock).await?;
+    let res = schedule::check_in(&state.db, shift_id, &mem.username, &rules, &clock, method).await?;
+    if res["already_checked_in"] == true { return Ok(Json(res)); }
     state.publish_attendance().await;
     let _ = operation_log::record(
         &state.db,
         &mem.username,
         "member",
         "值班签到",
-        &format!("班次 #{shift_id} ({ip})"),
+        &format!("班次 #{shift_id} · {}", if method == "ip" { "IP 签到" } else { "定位签到" }),
     )
     .await;
     Ok(Json(res))
@@ -384,7 +408,7 @@ pub async fn member_field_get(
     let clock = state.system_clock.load();
     let mut val = field_duty::member_status(&state.db, &mem.username, &clock).await?;
     let ip = get_client_ip(&state, &headers, peer);
-    val["network"] = state.checkin_access.load().status_json(&ip);
+    val["network"] = settings::load_checkin_access(&state.db).await?.status_json(&ip);
     Ok(Json(val))
 }
 
@@ -395,7 +419,7 @@ pub async fn member_field_register(
 ) -> AppResult<Json<Value>> {
     let mem = require_member_perm(&state, &headers, "member_field").await?;
     let ip = get_client_ip(&state, &headers, peer);
-    if !state.checkin_access.load().field.is_allowed(&ip) {
+    if !settings::load_checkin_access(&state.db).await?.field.is_allowed(&ip) {
         return Err(AppError::forbidden("当前网络不允许外勤登记"));
     }
     let clock = state.system_clock.load();

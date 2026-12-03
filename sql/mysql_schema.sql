@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS shifts (
   note TEXT NOT NULL, special TINYINT NOT NULL DEFAULT 0, INDEX idx_shifts_day(day,start)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 CREATE TABLE IF NOT EXISTS attendance (
+  checkin_method VARCHAR(16) NOT NULL DEFAULT '',
   shift_id BIGINT NOT NULL, name VARCHAR(64) NOT NULL, checked_at VARCHAR(40),
   status_override VARCHAR(16) NOT NULL DEFAULT '', final_status VARCHAR(16) NOT NULL DEFAULT '',
   PRIMARY KEY(shift_id,name),
@@ -51,6 +52,7 @@ CREATE TABLE IF NOT EXISTS swaps (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE IF NOT EXISTS attendance_history (
+  checkin_method VARCHAR(16) NOT NULL DEFAULT '',
   id BIGINT PRIMARY KEY AUTO_INCREMENT, day CHAR(10) NOT NULL, start CHAR(5) NOT NULL,
   end CHAR(5) NOT NULL, name VARCHAR(64) NOT NULL, checked_at VARCHAR(40) NOT NULL,
   location VARCHAR(120) NOT NULL DEFAULT '', note TEXT NOT NULL, archived_at VARCHAR(40) NOT NULL,

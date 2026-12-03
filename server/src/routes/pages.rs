@@ -75,8 +75,8 @@ pub async fn index_get(
         let slug = state.admin_path.load();
         return Ok(Redirect::temporary(&format!("/{slug}")).into_response());
     }
-    if resolve_member(&state, &headers).await?.is_some() {
-        return Ok(Html(state.templates.index_html.clone()).into_response());
+    if let Some(member) = resolve_member(&state, &headers).await? {
+        return Ok(workspace(&state.templates.index_html, member.permissions.contains("duty")));
     }
     let mut sess = load_session_map(&state, &headers);
     let csrf = random_hex(16);
@@ -154,6 +154,15 @@ pub async fn member_login_form(
     }
 }
 
+fn workspace(html: &str, allow_location: bool) -> Response {
+    let mut response = Html(html.to_owned()).into_response();
+    if allow_location {
+        response.headers_mut().insert("permissions-policy", axum::http::HeaderValue::from_static("geolocation=(self)"));
+    }
+    response.headers_mut().insert("cache-control", axum::http::HeaderValue::from_static("private, no-store"));
+    response
+}
+
 pub async fn admin_page_get(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -163,8 +172,8 @@ pub async fn admin_page_get(
     if slug != expected.as_str() {
         return Err(AppError::not_found("Not Found"));
     }
-    if resolve_admin(&state, &headers).await?.is_some() {
-        return Ok(Html(state.templates.admin_html.clone()).into_response());
+    if let Some(admin) = resolve_admin(&state, &headers).await? {
+        return Ok(workspace(&state.templates.admin_html, admin.is_root || admin.permissions.contains("checkin_manage")));
     }
     let registering = !admin_store::has_any_admin(&state.db, &state.root_admin).await?;
     let mut sess = load_session_map(&state, &headers);
