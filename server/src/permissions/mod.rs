@@ -154,6 +154,7 @@ pub struct PermissionGroup {
     pub name: String,
     pub permissions: Vec<String>,
     pub member_count: i64,
+    #[serde(rename = "default")]
     pub is_default: bool,
 }
 
@@ -174,7 +175,7 @@ pub async fn ensure_defaults(db: &DbPool) -> AppResult<()> {
         };
         db.execute(
             sql,
-            &[DEFAULT_GROUP.into(), "普通成员".into(), default_encoded.into()],
+            &[DEFAULT_GROUP.into(), "会员".into(), default_encoded.into()],
         )
         .await?;
     }

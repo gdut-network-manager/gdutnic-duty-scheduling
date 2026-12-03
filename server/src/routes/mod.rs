@@ -58,7 +58,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/attendance/live", get(auth::attendance_live))
         // Schedules & Check-in
         .route("/api/schedules", get(schedule::schedules_get))
-        .route("/api/member/schedules", get(schedule::schedules_get))
+        .route("/api/member/schedules", get(schedule::member_schedules_get))
         .route("/api/member/schedule-list", get(schedule::member_schedule_list))
         .route("/api/special-schedules", get(schedule::special_schedules_get))
         .route(
@@ -124,7 +124,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/api/admin/field-duty/month",
-            get(schedule::admin_field_get).delete(schedule::admin_field_month_clear),
+            get(schedule::admin_field_month_get).delete(schedule::admin_field_month_clear),
         )
         // Swaps
         .route(
@@ -235,7 +235,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/api/admin/data/tables/{name}/delete-page",
-            post(admin::admin_data_delete_many),
+            post(admin::admin_data_delete_page),
         )
         .route("/api/admin/about", get(admin::admin_about))
         // Legacy Admin Users

@@ -22,12 +22,9 @@ pub async fn kc_status(State(state): State<Arc<AppState>>) -> Json<Value> {
 
 #[derive(Deserialize)]
 pub struct StartQuery {
-    #[serde(default = "default_role")]
-    pub role: String,
+    pub target: Option<String>,
+    pub role: Option<String>,
     pub next: Option<String>,
-}
-fn default_role() -> String {
-    "member".to_string()
 }
 
 pub async fn kc_start(
@@ -43,7 +40,8 @@ pub async fn kc_start(
         .oidc_cache
         .get_discovery(&state.http_client, &sso.issuer, false)
         .await?;
-    let role = if q.role == "admin" { "admin" } else { "member" };
+    let target_val = q.target.as_deref().or(q.role.as_deref()).unwrap_or("member");
+    let role = if target_val == "admin" { "admin" } else { "member" };
     let next_path = q.next.unwrap_or_else(|| {
         if role == "admin" {
             format!("/{}", state.admin_path.load())
@@ -250,10 +248,19 @@ pub async fn kc_verify(
     .await?
     .ok_or_else(|| AppError::unauthorized("本地账号或密码不正确"))?;
 
+    let sso_username = flow
+        .get("sso_username")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     flow["verified_username"] = json!(canon);
     flow["verified_version"] = json!(ver);
     keycloak::update_flow(&state.db, flow_id, &flow).await?;
-    Ok(Json(json!({ "ok": true, "username": canon })))
+    Ok(Json(json!({
+        "ok": true,
+        "sso_username": sso_username,
+        "local_username": canon,
+    })))
 }
 
 pub async fn kc_confirm(
@@ -319,7 +326,11 @@ pub async fn kc_confirm(
     let _ = operation_log::record(&state.db, username, role, "绑定 SSO 账号", sso_username).await;
 
     sess.remove("keycloak_flow");
-    let mut resp = (StatusCode::OK, Json(json!({ "ok": true, "next": next }))).into_response();
+    let mut resp = (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "redirect": next })),
+    )
+        .into_response();
     if role == "admin" {
         sess.insert("admin_ok".into(), json!(true));
         sess.insert("admin_username".into(), json!(username));

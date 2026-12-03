@@ -210,15 +210,23 @@ pub async fn load_attendance_for_shifts(
 
 pub async fn list_special(
     db: &DbPool,
+    from_day: Option<&str>,
+    filter_name: Option<&str>,
     rules: &DutySettings,
     clock: &SystemClockState,
 ) -> AppResult<Vec<Value>> {
-    let rows = db
-        .fetch_all(
-            "SELECT id, day, start, end, location, note, special FROM shifts WHERE special=1 ORDER BY day DESC, start DESC, id DESC",
-            &[],
-        )
-        .await?;
+    let mut sql = "SELECT id, day, start, end, location, note, special FROM shifts WHERE special=1".to_string();
+    let mut params: Vec<Val> = Vec::new();
+    if let Some(fd) = from_day.map(str::trim).filter(|s| !s.is_empty()) {
+        sql.push_str(" AND day>=?");
+        params.push(fd.into());
+    }
+    if let Some(n) = filter_name {
+        sql.push_str(" AND EXISTS (SELECT 1 FROM attendance WHERE shift_id=shifts.id AND name=?)");
+        params.push(n.into());
+    }
+    sql.push_str(" ORDER BY day ASC, start ASC, id ASC");
+    let rows = db.fetch_all(&sql, &params).await?;
     let ids: Vec<i64> = rows.iter().map(|r| r.get_i64("id")).collect();
     let grouped = load_attendance_for_shifts(db, &ids).await?;
     let now = clock.now_shanghai();
@@ -234,6 +242,7 @@ pub async fn list_special(
                 .cloned()
                 .unwrap_or_default()
                 .into_iter()
+                .filter(|m| filter_name.map(|fnm| fnm == m.name).unwrap_or(true))
                 .map(|m| {
                     let st = compute_member_status(
                         &s_day,
@@ -390,7 +399,9 @@ pub async fn delete_shift(
     Ok(())
 }
 
-/// Atomic check-in with repeat-safety & consecutive shift auto-check-in.
+/// Atomic check-in matching `server/schedule_store.py`:
+/// - Allows check-in in `[start - early_minutes, end)` (records `'absent'` if `>= start + absent_minutes`).
+/// - Chains paired adjacent shift `(0->1)` or `(2->3)` when `partner.start == end` (0-min gap).
 pub async fn check_in(
     db: &DbPool,
     shift_id: i64,
@@ -408,73 +419,85 @@ pub async fn check_in(
             &[shift_id.into(), name.into()],
         )
         .await?
-        .ok_or_else(|| AppError::forbidden("你不在该班次的值班名单中"))?;
-
-    if let Some(existing_ts) = att.get_opt_str("checked_at") {
-        return Ok(json!({
-            "ok": true,
-            "already_checked_in": true,
-            "checked_at": existing_ts,
-            "status": att.get_str("final_status"),
-            "auto_checked": [],
-        }));
-    }
+        .ok_or_else(|| AppError::not_found("你不在该班次的值班名单中"))?;
 
     let now = clock.now_shanghai();
-    let (start_dt, end_dt) = shift_bounds(&shift.get_str("day"), &shift.get_str("start"), &shift.get_str("end"))?;
+    let s_day = shift.get_str("day");
+    let s_start = shift.get_str("start");
+    let s_end = shift.get_str("end");
+    let (start_dt, end_dt) = shift_bounds(&s_day, &s_start, &s_end)?;
     let earliest = start_dt - Duration::minutes(rules.early_minutes);
-    let absent_cutoff = start_dt + Duration::minutes(rules.absent_minutes);
-    if now < earliest {
-        return Err(AppError::bad_request("尚未到可签到时间"));
-    }
-    if now > end_dt || now >= absent_cutoff {
-        return Err(AppError::bad_request("已超过签到时间，判定为旷班"));
-    }
     let late_cutoff = start_dt + Duration::minutes(rules.late_minutes);
-    let status = if now > late_cutoff { "late" } else { "normal" };
-    let checked_str = now.format("%Y-%m-%d %H:%M:%S").to_string();
+    let absent_cutoff = start_dt + Duration::minutes(rules.absent_minutes);
 
-    // Atomic conditional UPDATE prevents race/duplicate check-in
-    db.execute(
-        "UPDATE attendance SET checked_at=?, final_status=? WHERE shift_id=? AND name=? AND checked_at IS NULL",
-        &[checked_str.clone().into(), status.into(), shift_id.into(), name.into()],
-    )
-    .await?;
-
-    // Consecutive shift auto-check-in: if the member has another shift on the same day starting within 15 min of this shift's end
-    let mut auto_checked = Vec::new();
-    let next_shifts = db
-        .fetch_all(
-            "SELECT s.id, s.day, s.start, s.end FROM shifts s \
-             JOIN attendance a ON a.shift_id=s.id \
-             WHERE s.day=? AND s.id<>? AND a.name=? AND a.checked_at IS NULL ORDER BY s.start",
-            &[shift.get_str("day").into(), shift_id.into(), name.into()],
+    let checked_str = if let Some(existing_ts) = att.get_opt_str("checked_at") {
+        existing_ts
+    } else {
+        if now < earliest {
+            return Err(AppError::bad_request("尚未到可签到时间"));
+        }
+        if now >= end_dt {
+            return Err(AppError::bad_request("该班次已结束，无法签到"));
+        }
+        let status = if now >= absent_cutoff {
+            "absent"
+        } else if now > late_cutoff {
+            "late"
+        } else {
+            "normal"
+        };
+        let stamp = clock.now_iso();
+        db.execute(
+            "UPDATE attendance SET checked_at=?, final_status=? WHERE shift_id=? AND name=? AND checked_at IS NULL",
+            &[stamp.clone().into(), status.into(), shift_id.into(), name.into()],
         )
         .await?;
-    for ns in next_shifts {
-        if let Ok((ns_start, _)) = shift_bounds(&ns.get_str("day"), &ns.get_str("start"), &ns.get_str("end")) {
-            let gap = (ns_start - end_dt).num_minutes();
-            if (0..=15).contains(&gap) {
-                let nsid = ns.get_i64("id");
-                let (aff, _) = db
-                    .execute(
-                        "UPDATE attendance SET checked_at=?, final_status='normal' WHERE shift_id=? AND name=? AND checked_at IS NULL",
-                        &[checked_str.clone().into(), nsid.into(), name.into()],
-                    )
-                    .await?;
-                if aff > 0 {
-                    auto_checked.push(nsid);
+        stamp
+    };
+
+    // Consecutive shift pairing: (0->1) and (2->3) with exact 0-min gap (`partner.start == end`)
+    let mut chained: Vec<i64> = Vec::new();
+    let day_shifts = db
+        .fetch_all(
+            "SELECT id, day, start, end FROM shifts WHERE day=? ORDER BY start, id",
+            &[s_day.into()],
+        )
+        .await?;
+    if let Some(pos) = day_shifts.iter().position(|r| r.get_i64("id") == shift_id) {
+        if pos % 2 == 0 {
+            if let Some(partner) = day_shifts.get(pos + 1) {
+                if let Ok((p_start, _)) = shift_bounds(
+                    &partner.get_str("day"),
+                    &partner.get_str("start"),
+                    &partner.get_str("end"),
+                ) {
+                    if p_start == end_dt {
+                        let pid = partner.get_i64("id");
+                        let p_status = if now >= p_start + Duration::minutes(rules.absent_minutes) {
+                            "absent"
+                        } else if now > p_start + Duration::minutes(rules.late_minutes) {
+                            "late"
+                        } else {
+                            "normal"
+                        };
+                        let (aff, _) = db
+                            .execute(
+                                "UPDATE attendance SET checked_at=?, final_status=? WHERE shift_id=? AND name=? AND checked_at IS NULL",
+                                &[checked_str.clone().into(), p_status.into(), pid.into(), name.into()],
+                            )
+                            .await?;
+                        if aff > 0 {
+                            chained.push(pid);
+                        }
+                    }
                 }
             }
         }
     }
 
     Ok(json!({
-        "ok": true,
-        "already_checked_in": false,
         "checked_at": checked_str,
-        "status": status,
-        "auto_checked": auto_checked,
+        "chained": chained,
     }))
 }
 
@@ -552,52 +575,79 @@ pub async fn archive_shifts(
     Ok(count)
 }
 
-pub async fn clear_all_schedules(db: &DbPool, clock: &SystemClockState) -> AppResult<u64> {
+pub async fn clear_all_schedules(db: &DbPool, clock: &SystemClockState) -> AppResult<(u64, u64)> {
     let archived = archive_shifts(db, "1=1", &[], clock).await?;
-    db.execute("DELETE FROM shifts", &[]).await?;
-    Ok(archived)
+    let (deleted, _) = db.execute("DELETE FROM shifts", &[]).await?;
+    let _ = db.execute("DELETE FROM weekly_instances", &[]).await;
+    Ok((deleted, archived))
 }
 
-pub async fn week_summary(db: &DbPool, start_day: &str, end_day: &str) -> AppResult<Value> {
+pub fn parse_week_start_end(start_str: &str) -> AppResult<(String, String)> {
+    let d = NaiveDate::parse_from_str(start_str.trim(), "%Y-%m-%d")
+        .map_err(|_| AppError::bad_request("日期格式应为 YYYY-MM-DD"))?;
+    let end = d + Duration::days(6);
+    Ok((d.format("%Y-%m-%d").to_string(), end.format("%Y-%m-%d").to_string()))
+}
+
+pub async fn week_summary(db: &DbPool, start_day: &str) -> AppResult<Value> {
+    let (w_start, w_end) = parse_week_start_end(start_day)?;
     let s_count = db
         .fetch_optional(
             "SELECT COUNT(*) AS c FROM shifts WHERE day>=? AND day<=?",
-            &[start_day.into(), end_day.into()],
+            &[w_start.clone().into(), w_end.clone().into()],
         )
         .await?
         .map(|r| r.get_i64("c"))
         .unwrap_or(0);
-    let a_count = db
+    let p_count = db
+        .fetch_optional(
+            "SELECT COUNT(*) AS c FROM attendance a JOIN shifts s ON s.id=a.shift_id WHERE s.day>=? AND s.day<=?",
+            &[w_start.clone().into(), w_end.clone().into()],
+        )
+        .await?
+        .map(|r| r.get_i64("c"))
+        .unwrap_or(0);
+    let c_count = db
         .fetch_optional(
             "SELECT COUNT(*) AS c FROM attendance a JOIN shifts s ON s.id=a.shift_id WHERE s.day>=? AND s.day<=? AND a.checked_at IS NOT NULL",
-            &[start_day.into(), end_day.into()],
+            &[w_start.clone().into(), w_end.clone().into()],
         )
         .await?
         .map(|r| r.get_i64("c"))
         .unwrap_or(0);
     Ok(json!({
-        "start": start_day,
-        "end": end_day,
+        "week_start": w_start,
+        "week_end": w_end,
         "shifts": s_count,
-        "checked_in": a_count,
+        "people": p_count,
+        "checked": c_count,
     }))
 }
 
-pub async fn clear_week(db: &DbPool, start_day: &str, end_day: &str, clock: &SystemClockState) -> AppResult<Value> {
+pub async fn clear_week(db: &DbPool, start_day: &str, clock: &SystemClockState) -> AppResult<Value> {
+    let (w_start, w_end) = parse_week_start_end(start_day)?;
     let archived = archive_shifts(
         db,
         "s.day>=? AND s.day<=?",
-        &[start_day.into(), end_day.into()],
+        &[w_start.clone().into(), w_end.clone().into()],
         clock,
     )
     .await?;
+    let _ = db
+        .execute(
+            "DELETE FROM weekly_instances WHERE day>=? AND day<=?",
+            &[w_start.clone().into(), w_end.clone().into()],
+        )
+        .await;
     let (deleted, _) = db
         .execute(
             "DELETE FROM shifts WHERE day>=? AND day<=?",
-            &[start_day.into(), end_day.into()],
+            &[w_start.clone().into(), w_end.clone().into()],
         )
         .await?;
     Ok(json!({
+        "week_start": w_start,
+        "week_end": w_end,
         "deleted": deleted,
         "archived": archived,
     }))

@@ -418,7 +418,7 @@ pub async fn get_anomalies(
     rules: &DutySettings,
     clock: &SystemClockState,
 ) -> AppResult<Value> {
-    let weeks = if weeks_opt == Some(2) { 2 } else { 4 };
+    let weeks = if weeks_opt == Some(4) { 4 } else { 2 };
     let now = clock.now_shanghai();
     let start_day = (now.date_naive() - Duration::days(weeks * 7 - 1))
         .format("%Y-%m-%d")

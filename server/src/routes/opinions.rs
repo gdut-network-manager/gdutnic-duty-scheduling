@@ -51,13 +51,15 @@ fn check_opinion_header(headers: &HeaderMap) -> AppResult<()> {
 #[derive(Deserialize)]
 pub struct ListQuery {
     pub q: Option<String>,
+    pub url: Option<String>,
+    pub record: Option<String>,
     #[serde(default = "default_limit")]
     pub limit: i64,
     #[serde(default)]
     pub offset: i64,
 }
 fn default_limit() -> i64 {
-    50
+    25
 }
 
 pub async fn opinions_list(
@@ -66,9 +68,21 @@ pub async fn opinions_list(
     Path(role): Path<String>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Value>> {
-    require_opinion_actor(&state, &headers, &role, false).await?;
+    let actor = require_opinion_actor(&state, &headers, &role, false).await?;
+    let can_manage = actor.is_root || actor.permissions.contains("opinion_manage");
+    let owner_key = format!("{}:{}", actor.role, actor.username);
     Ok(Json(
-        opinions::list_opinions(&state.db, q.q.as_deref(), q.limit, q.offset).await?,
+        opinions::list_opinions(
+            &state.db,
+            &owner_key,
+            can_manage,
+            q.q.as_deref(),
+            q.url.as_deref(),
+            q.record.as_deref(),
+            q.limit,
+            q.offset,
+        )
+        .await?,
     ))
 }
 
@@ -91,20 +105,46 @@ pub async fn opinion_image(
         .into_response())
 }
 
+#[derive(Deserialize)]
+pub struct RevisionQuery {
+    pub revision: Option<i64>,
+}
+
 pub async fn opinion_submit(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path((role, ident)): Path<(String, String)>,
+    Query(rq): Query<RevisionQuery>,
     mut multipart: Multipart,
 ) -> AppResult<Json<Value>> {
     check_opinion_header(&headers)?;
     let actor = require_opinion_actor(&state, &headers, &role, false).await?;
     let can_manage = actor.is_root || actor.permissions.contains("opinion_manage");
 
+    // Optimistic concurrency check on revision if provided
+    if let Some(expected_rev) = rq.revision {
+        let existing = state
+            .db
+            .fetch_optional(
+                "SELECT revision FROM opinion_records WHERE id=?",
+                &[ident.clone().into()],
+            )
+            .await?;
+        if expected_rev > 0 {
+            let Some(row) = existing else {
+                return Err(AppError::not_found("记录不存在或已被删除"));
+            };
+            if row.get_i64("revision") != expected_rev {
+                return Err(AppError::conflict("记录已被他人更新，请刷新后重试"));
+            }
+        }
+    }
+
     let mut title = String::new();
     let mut description = String::new();
     let mut url_str = String::new();
-    let mut image_ids: Vec<String> = Vec::new();
+    let mut keep_ids: Vec<String> = Vec::new();
+    let mut staged_ids: Vec<String> = Vec::new();
 
     while let Some(field) = multipart
         .next_field()
@@ -116,17 +156,17 @@ pub async fn opinion_submit(
             "title" => title = field.text().await.unwrap_or_default(),
             "description" => description = field.text().await.unwrap_or_default(),
             "url" => url_str = field.text().await.unwrap_or_default(),
-            "keep_images" | "existing_images" => {
+            "keep" | "keep_images" | "existing_images" => {
                 if let Ok(txt) = field.text().await {
                     if let Ok(arr) = serde_json::from_str::<Vec<String>>(&txt) {
-                        image_ids.extend(arr);
+                        keep_ids.extend(arr);
                     } else if !txt.trim().is_empty() {
-                        image_ids.push(txt.trim().to_string());
+                        keep_ids.push(txt.trim().to_string());
                     }
                 }
             }
             "images" | "image" | "files" => {
-                if image_ids.len() >= opinions::MAX_IMAGES_PER_RECORD {
+                if keep_ids.len() + staged_ids.len() >= opinions::MAX_IMAGES_PER_RECORD {
                     return Err(AppError::bad_request("最多上传 6 张图片"));
                 }
                 let data = field
@@ -141,12 +181,31 @@ pub async fn opinion_submit(
                         data.to_vec(),
                     )
                     .await?;
-                    image_ids.push(img_id);
+                    staged_ids.push(img_id);
                 }
             }
             _ => {}
         }
     }
+
+    // Security: verify all `keep` attachment IDs actually belong to this record
+    if !keep_ids.is_empty() {
+        let existing_atts = state
+            .db
+            .fetch_all(
+                "SELECT id FROM opinion_attachments WHERE record_id=?",
+                &[ident.clone().into()],
+            )
+            .await?;
+        let allowed: std::collections::HashSet<String> =
+            existing_atts.into_iter().map(|r| r.get_str("id")).collect();
+        if keep_ids.iter().any(|k| !allowed.contains(k)) {
+            return Err(AppError::forbidden("包含不属于该记录的附件"));
+        }
+    }
+
+    let mut all_images = keep_ids;
+    all_images.extend(staged_ids);
 
     let owner_key = format!("{}:{}", actor.role, actor.username);
     let res = opinions::save_opinion(
@@ -158,7 +217,7 @@ pub async fn opinion_submit(
         &title,
         &description,
         &url_str,
-        &image_ids,
+        &all_images,
     )
     .await?;
     let _ = operation_log::record(&state.db, &actor.username, actor.role, "保存舆情记录", &ident).await;
@@ -169,10 +228,25 @@ pub async fn opinion_delete(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path((role, ident)): Path<(String, String)>,
+    Query(rq): Query<RevisionQuery>,
 ) -> AppResult<Json<Value>> {
     check_opinion_header(&headers)?;
     let actor = require_opinion_actor(&state, &headers, &role, true).await?;
+    if let Some(expected_rev) = rq.revision {
+        if let Some(row) = state
+            .db
+            .fetch_optional(
+                "SELECT revision FROM opinion_records WHERE id=?",
+                &[ident.clone().into()],
+            )
+            .await?
+        {
+            if row.get_i64("revision") != expected_rev {
+                return Err(AppError::conflict("记录已被他人更新，请刷新后重试"));
+            }
+        }
+    }
     opinions::delete_opinion(&state.db, &ident).await?;
     let _ = operation_log::record(&state.db, &actor.username, actor.role, "删除舆情记录", &ident).await;
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(json!({ "deleted": true })))
 }

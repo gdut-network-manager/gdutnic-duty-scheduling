@@ -58,7 +58,7 @@ fn render_admin_login(
         .admin_login_html
         .replace("$auth_title", title)
         .replace("$auth_hint", hint)
-        .replace("$registering", if registering { "1" } else { "0" })
+        .replace("$registering", if registering { "true" } else { "false" })
         .replace("$login_action", &format!("/{slug}"))
         .replace("$login_csrf", csrf)
         .replace("$username_placeholder", ph)
@@ -323,12 +323,17 @@ pub async fn keycloak_bind_page(State(state): State<Arc<AppState>>) -> Html<Stri
 pub async fn workspace_opinions_redirect(
     State(state): State<Arc<AppState>>,
     Path(role): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Response {
+    let suffix = match q.get("record").map(String::as_str).filter(|s| !s.is_empty()) {
+        Some(rec) => format!("?view=opinions&record={rec}"),
+        None => "?view=opinions".to_string(),
+    };
     if role == "admin" {
         let slug = state.admin_path.load();
-        Redirect::temporary(&format!("/{slug}#opinions")).into_response()
+        (StatusCode::FOUND, [(http::header::LOCATION, format!("/{slug}{suffix}"))]).into_response()
     } else {
-        Redirect::temporary("/#opinions").into_response()
+        (StatusCode::FOUND, [(http::header::LOCATION, format!("/{suffix}"))]).into_response()
     }
 }
 
