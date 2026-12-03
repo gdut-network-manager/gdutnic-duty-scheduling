@@ -1,4 +1,5 @@
 pub mod admin_store;
+pub mod checkin_location;
 pub mod data_admin;
 pub mod field_duty;
 pub mod keycloak;

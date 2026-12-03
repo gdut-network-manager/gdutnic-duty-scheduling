@@ -177,6 +177,7 @@ pub struct AttendanceRec {
     pub shift_id: i64,
     pub name: String,
     pub checked_at: Option<String>,
+    pub checkin_method: String,
     pub status_override: String,
     pub final_status: String,
 }
@@ -191,7 +192,7 @@ pub async fn load_attendance_for_shifts(
     }
     let placeholders = vec!["?"; shift_ids.len()].join(",");
     let sql = format!(
-        "SELECT shift_id, name, checked_at, status_override, final_status FROM attendance WHERE shift_id IN ({placeholders}) ORDER BY shift_id, name"
+        "SELECT shift_id, name, checked_at, checkin_method, status_override, final_status FROM attendance WHERE shift_id IN ({placeholders}) ORDER BY shift_id, name"
     );
     let params: Vec<Val> = shift_ids.iter().map(|&id| id.into()).collect();
     let rows = db.fetch_all(&sql, &params).await?;
@@ -201,6 +202,7 @@ pub async fn load_attendance_for_shifts(
             shift_id: sid,
             name: r.get_str("name"),
             checked_at: r.get_opt_str("checked_at"),
+            checkin_method: r.get_str("checkin_method"),
             status_override: r.get_str("status_override"),
             final_status: r.get_str("final_status"),
         });
@@ -408,6 +410,7 @@ pub async fn check_in(
     name: &str,
     rules: &DutySettings,
     clock: &SystemClockState,
+    method: &str,
 ) -> AppResult<Value> {
     let shift = db
         .fetch_optional("SELECT * FROM shifts WHERE id=?", &[shift_id.into()])
@@ -430,8 +433,9 @@ pub async fn check_in(
     let late_cutoff = start_dt + Duration::minutes(rules.late_minutes);
     let absent_cutoff = start_dt + Duration::minutes(rules.absent_minutes);
 
-    let checked_str = if let Some(existing_ts) = att.get_opt_str("checked_at") {
-        existing_ts
+    let already_checked_in = att.get_opt_str("checked_at").is_some();
+    let (checked_str, status) = if let Some(existing_ts) = att.get_opt_str("checked_at") {
+        (existing_ts, att.get_str("final_status"))
     } else {
         if now < earliest {
             return Err(AppError::bad_request("尚未到可签到时间"));
@@ -439,24 +443,18 @@ pub async fn check_in(
         if now >= end_dt {
             return Err(AppError::bad_request("该班次已结束，无法签到"));
         }
-        let status = if now >= absent_cutoff {
+        let st = if now >= absent_cutoff {
             "absent"
         } else if now > late_cutoff {
             "late"
         } else {
             "normal"
         };
-        let stamp = clock.now_iso();
-        db.execute(
-            "UPDATE attendance SET checked_at=?, final_status=? WHERE shift_id=? AND name=? AND checked_at IS NULL",
-            &[stamp.clone().into(), status.into(), shift_id.into(), name.into()],
-        )
-        .await?;
-        stamp
+        (clock.now_iso(), st.to_string())
     };
 
     // Consecutive shift pairing: (0->1) and (2->3) with exact 0-min gap (`partner.start == end`)
-    let mut chained: Vec<i64> = Vec::new();
+    let mut partner_to_chain: Vec<(i64, String)> = Vec::new();
     let day_shifts = db
         .fetch_all(
             "SELECT id, day, start, end FROM shifts WHERE day=? ORDER BY start, id",
@@ -480,24 +478,62 @@ pub async fn check_in(
                         } else {
                             "normal"
                         };
-                        let (aff, _) = db
-                            .execute(
-                                "UPDATE attendance SET checked_at=?, final_status=? WHERE shift_id=? AND name=? AND checked_at IS NULL",
-                                &[checked_str.clone().into(), p_status.into(), pid.into(), name.into()],
-                            )
-                            .await?;
-                        if aff > 0 {
-                            chained.push(pid);
-                        }
+                        partner_to_chain.push((pid, p_status.to_string()));
                     }
                 }
             }
         }
     }
 
+    // sqlx transactions are backend-typed. Run the same conditional writes on both.
+    macro_rules! write_attendance {
+        ($pool:expr) => {{
+            let mut tx = $pool.begin().await?;
+            let update = "UPDATE attendance SET checked_at=?, final_status=?, checkin_method=? WHERE shift_id=? AND name=? AND checked_at IS NULL";
+            let mut already = already_checked_in;
+            if !already {
+                let won = sqlx::query(update)
+                    .bind(&checked_str)
+                    .bind(&status)
+                    .bind(method)
+                    .bind(shift_id)
+                    .bind(name)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+                if won == 0 {
+                    already = true;
+                }
+            }
+            let mut chained = Vec::new();
+            for (pid, p_status) in &partner_to_chain {
+                if sqlx::query(update)
+                    .bind(&checked_str)
+                    .bind(p_status)
+                    .bind(method)
+                    .bind(*pid)
+                    .bind(name)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected()
+                    > 0
+                {
+                    chained.push(*pid);
+                }
+            }
+            tx.commit().await?;
+            (already, chained)
+        }};
+    }
+    let (already, chained) = match db {
+        DbPool::MySql(pool) => write_attendance!(pool),
+        DbPool::Sqlite(pool) => write_attendance!(pool),
+    };
     Ok(json!({
+        "already_checked_in": already,
         "checked_at": checked_str,
         "chained": chained,
+        "checkin_method": method,
     }))
 }
 
@@ -543,7 +579,7 @@ pub async fn archive_shifts(
 ) -> AppResult<u64> {
     let archived_at = clock.now_iso();
     let sql = format!(
-        "SELECT s.id, s.day, s.start, s.end, s.location, s.note, a.name, a.checked_at, a.status_override, a.final_status \
+        "SELECT s.id, s.day, s.start, s.end, s.location, s.note, a.name, a.checked_at, a.checkin_method, a.status_override, a.final_status \
          FROM shifts s JOIN attendance a ON a.shift_id=s.id \
          WHERE {where_clause} AND (a.checked_at IS NOT NULL OR a.status_override<>'' OR a.final_status<>'')"
     );
@@ -556,7 +592,7 @@ pub async fn archive_shifts(
             r.get_str("final_status")
         };
         db.execute(
-            "INSERT INTO attendance_history(day, start, end, name, checked_at, location, note, archived_at, final_status) VALUES(?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO attendance_history(day, start, end, name, checked_at, location, note, archived_at, final_status, checkin_method) VALUES(?,?,?,?,?,?,?,?,?,?)",
             &[
                 r.get_str("day").into(),
                 r.get_str("start").into(),
@@ -567,6 +603,7 @@ pub async fn archive_shifts(
                 r.get_str("note").into(),
                 archived_at.clone().into(),
                 final_st.into(),
+                r.get_str("checkin_method").into(),
             ],
         )
         .await?;
@@ -656,7 +693,7 @@ pub async fn clear_week(db: &DbPool, start_day: &str, clock: &SystemClockState) 
 pub async fn attendance_history(db: &DbPool) -> AppResult<Vec<Value>> {
     let rows = db
         .fetch_all(
-            "SELECT id, day, start, end, name, checked_at, location, note, archived_at, final_status FROM attendance_history ORDER BY day DESC, start DESC, id DESC",
+            "SELECT id, day, start, end, name, checked_at, checkin_method, location, note, archived_at, final_status FROM attendance_history ORDER BY day DESC, start DESC, id DESC",
             &[],
         )
         .await?;
@@ -670,6 +707,7 @@ pub async fn attendance_history(db: &DbPool) -> AppResult<Vec<Value>> {
                 "end": r.get_str("end"),
                 "name": r.get_str("name"),
                 "checked_at": r.get_str("checked_at"),
+                "checkin_method": r.get_str("checkin_method"),
                 "location": r.get_str("location"),
                 "note": r.get_str("note"),
                 "archived_at": r.get_str("archived_at"),

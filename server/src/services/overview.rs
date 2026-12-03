@@ -137,6 +137,7 @@ fn build_shift_payload(
         members.push(json!({
             "name": m.name,
             "checked_at": m.checked_at,
+            "checkin_method": m.checkin_method,
             "status": st,
             "status_override": m.status_override,
             "final_status": m.final_status,

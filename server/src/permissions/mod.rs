@@ -139,7 +139,7 @@ pub fn permission_tree_json() -> Value {
                         {"id": "rules", "label": "值班时间", "hint": "签到窗口与迟到/旷班阈值"},
                         {"id": "clock", "label": "系统时间", "hint": "自动/手动系统时钟"},
                         {"id": "smtp", "label": "SMTP", "hint": "配置发件邮箱服务器"},
-                        {"id": "checkin_manage", "label": "打卡设置", "hint": "设置打卡和外勤的 IP 允许或排除规则"},
+                        {"id": "checkin_manage", "label": "打卡设置", "hint": "设置值班室签到范围、打卡和外勤的 IP 规则"},
                         {"id": "sso", "label": "SSO 设置", "hint": "配置 GDUTNIC 单点登录与账号绑定"}
                     ]
                 }

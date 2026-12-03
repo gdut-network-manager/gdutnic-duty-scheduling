@@ -30,7 +30,7 @@
     } catch (_) { window.networkAccess = {checkin:false, field:false}; }
     finally {
       busy = false;
-      if (previous.checkin !== window.networkAccess.checkin || previous.field !== window.networkAccess.field) {
+      if (['checkin','field','location'].some(key => previous[key] !== window.networkAccess[key])) {
         window.dispatchEvent(new Event('network-access-change'));
       }
     }

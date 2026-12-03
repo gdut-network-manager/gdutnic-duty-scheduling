@@ -64,7 +64,7 @@ pub async fn member_status(
     let clock = state.system_clock.load();
     let rules = state.duty_settings.load();
     let ip = get_client_ip(&state, &headers, peer);
-    let access = state.checkin_access.load().status_json(&ip);
+    let access = crate::services::settings::load_checkin_access(&state.db).await?.status_json(&ip);
     if let Some(id) = resolve_member(&state, &headers).await? {
         let mut perms: Vec<String> = id.permissions.into_iter().collect();
         perms.sort();
