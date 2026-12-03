@@ -5,8 +5,7 @@ use crate::config::AppConfig;
 use crate::db::DbPool;
 use crate::services::keycloak::OidcCache;
 use crate::services::settings::{
-    load_checkin_access, load_duty_settings, load_sso_settings, load_system_clock,
-    CheckinAccessConfig, DutySettings, SsoSettings, SystemClockState,
+    load_duty_settings, load_sso_settings, load_system_clock, DutySettings, SsoSettings, SystemClockState,
 };
 use crate::services::wiki::WikiCache;
 use crate::telemetry::Metrics;
@@ -48,7 +47,6 @@ pub struct AppState {
     pub root_admin: RootAdminStore,
     pub duty_settings: ArcSwap<DutySettings>,
     pub system_clock: ArcSwap<SystemClockState>,
-    pub checkin_access: ArcSwap<CheckinAccessConfig>,
     pub sso_settings: ArcSwap<SsoSettings>,
     pub session_idle: ArcSwap<SessionIdleConfig>,
     pub admin_path: ArcSwap<String>,
@@ -75,7 +73,6 @@ impl AppState {
 
         let duty = load_duty_settings(&db).await;
         let clock = load_system_clock(&db).await;
-        let checkin = load_checkin_access(&db).await;
         let sso = load_sso_settings(&db).await;
         let idle = load_idle_config(&db).await;
         let admin_slug = crate::services::admin_store::ensure_admin_path(&db).await?;
@@ -105,7 +102,6 @@ impl AppState {
             root_admin,
             duty_settings: ArcSwap::from_pointee(duty),
             system_clock: ArcSwap::from_pointee(clock),
-            checkin_access: ArcSwap::from_pointee(checkin),
             sso_settings: ArcSwap::from_pointee(sso),
             session_idle: ArcSwap::from_pointee(idle),
             admin_path: ArcSwap::from_pointee(admin_slug),

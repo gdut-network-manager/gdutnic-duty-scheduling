@@ -434,9 +434,9 @@ pub async fn network_access_status(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     peer: ConnectInfo<SocketAddr>,
-) -> Json<Value> {
+) -> AppResult<Json<Value>> {
     let ip = get_client_ip(&state, &headers, peer);
-    Json(state.checkin_access.load().status_json(&ip))
+    Ok(Json(settings::load_checkin_access(&state.db).await?.status_json(&ip)))
 }
 
 pub async fn admin_checkin_access_get(
@@ -446,7 +446,7 @@ pub async fn admin_checkin_access_get(
 ) -> AppResult<Json<Value>> {
     require_admin_perm(&state, &headers, "checkin_manage").await?;
     let ip = get_client_ip(&state, &headers, peer);
-    let cfg = state.checkin_access.load();
+    let cfg = settings::load_checkin_access(&state.db).await?;
     let mut val = cfg.to_json();
     val["current"] = cfg.status_json(&ip);
     Ok(Json(val))
@@ -459,7 +459,7 @@ pub async fn admin_checkin_access_save(
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let adm = require_admin_perm(&state, &headers, "checkin_manage").await?;
-    let saved = settings::save_checkin_access(&state.db, &state.checkin_access, &body).await?;
+    let saved = settings::save_checkin_access(&state.db, &body).await?;
     let ip = get_client_ip(&state, &headers, peer);
     let _ = operation_log::record(&state.db, &adm.username, "admin", "修改打卡网络设置", "").await;
     let mut val = saved.to_json();

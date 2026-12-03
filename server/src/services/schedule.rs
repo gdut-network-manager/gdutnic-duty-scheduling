@@ -177,6 +177,7 @@ pub struct AttendanceRec {
     pub shift_id: i64,
     pub name: String,
     pub checked_at: Option<String>,
+    pub checkin_method: String,
     pub status_override: String,
     pub final_status: String,
 }
@@ -191,7 +192,7 @@ pub async fn load_attendance_for_shifts(
     }
     let placeholders = vec!["?"; shift_ids.len()].join(",");
     let sql = format!(
-        "SELECT shift_id, name, checked_at, status_override, final_status FROM attendance WHERE shift_id IN ({placeholders}) ORDER BY shift_id, name"
+        "SELECT shift_id, name, checked_at, checkin_method, status_override, final_status FROM attendance WHERE shift_id IN ({placeholders}) ORDER BY shift_id, name"
     );
     let params: Vec<Val> = shift_ids.iter().map(|&id| id.into()).collect();
     let rows = db.fetch_all(&sql, &params).await?;
@@ -201,6 +202,7 @@ pub async fn load_attendance_for_shifts(
             shift_id: sid,
             name: r.get_str("name"),
             checked_at: r.get_opt_str("checked_at"),
+            checkin_method: r.get_str("checkin_method"),
             status_override: r.get_str("status_override"),
             final_status: r.get_str("final_status"),
         });
@@ -397,6 +399,7 @@ pub async fn check_in(
     name: &str,
     rules: &DutySettings,
     clock: &SystemClockState,
+    method: &str,
 ) -> AppResult<Value> {
     let shift = db
         .fetch_optional("SELECT * FROM shifts WHERE id=?", &[shift_id.into()])
@@ -434,13 +437,6 @@ pub async fn check_in(
     let status = if now > late_cutoff { "late" } else { "on_time" };
     let checked_str = now.format("%Y-%m-%d %H:%M:%S").to_string();
 
-    // Atomic conditional UPDATE prevents race/duplicate check-in
-    db.execute(
-        "UPDATE attendance SET checked_at=?, final_status=? WHERE shift_id=? AND name=? AND checked_at IS NULL",
-        &[checked_str.clone().into(), status.into(), shift_id.into(), name.into()],
-    )
-    .await?;
-
     // Consecutive shift auto-check-in: if the member has another shift on the same day starting within 15 min of this shift's end
     let mut auto_checked = Vec::new();
     let next_shifts = db
@@ -456,19 +452,39 @@ pub async fn check_in(
             let gap = (ns_start - end_dt).num_minutes();
             if (0..=15).contains(&gap) {
                 let nsid = ns.get_i64("id");
-                let (aff, _) = db
-                    .execute(
-                        "UPDATE attendance SET checked_at=?, final_status='on_time' WHERE shift_id=? AND name=? AND checked_at IS NULL",
-                        &[checked_str.clone().into(), nsid.into(), name.into()],
-                    )
-                    .await?;
-                if aff > 0 {
-                    auto_checked.push(nsid);
-                }
+                auto_checked.push(nsid);
             }
         }
     }
 
+    // sqlx transactions are backend-typed. Run the same conditional writes on both.
+    macro_rules! write_attendance {
+        ($pool:expr) => {{
+            let mut tx = $pool.begin().await?;
+            let update = "UPDATE attendance SET checked_at=?, final_status=?, checkin_method=? WHERE shift_id=? AND name=? AND checked_at IS NULL";
+            let won = sqlx::query(update).bind(&checked_str).bind(status).bind(method)
+                .bind(shift_id).bind(name).execute(&mut *tx).await?.rows_affected();
+            if won == 0 {
+                tx.rollback().await?;
+                let row = db.fetch_optional("SELECT checked_at, final_status FROM attendance WHERE shift_id=? AND name=?", &[shift_id.into(), name.into()]).await?
+                    .ok_or_else(|| AppError::not_found("未找到考勤记录"))?;
+                return Ok(json!({"ok": true, "already_checked_in": true, "checked_at": row.get_str("checked_at"), "status": row.get_str("final_status"), "auto_checked": []}));
+            }
+            let mut chained = Vec::new();
+            for id in auto_checked {
+                if sqlx::query(update).bind(&checked_str).bind("on_time").bind(method)
+                    .bind(id).bind(name).execute(&mut *tx).await?.rows_affected() > 0 {
+                    chained.push(id);
+                }
+            }
+            tx.commit().await?;
+            chained
+        }};
+    }
+    let auto_checked = match db {
+        DbPool::MySql(pool) => write_attendance!(pool),
+        DbPool::Sqlite(pool) => write_attendance!(pool),
+    };
     Ok(json!({
         "ok": true,
         "already_checked_in": false,
@@ -520,7 +536,7 @@ pub async fn archive_shifts(
 ) -> AppResult<u64> {
     let archived_at = clock.now_iso();
     let sql = format!(
-        "SELECT s.id, s.day, s.start, s.end, s.location, s.note, a.name, a.checked_at, a.status_override, a.final_status \
+        "SELECT s.id, s.day, s.start, s.end, s.location, s.note, a.name, a.checked_at, a.checkin_method, a.status_override, a.final_status \
          FROM shifts s JOIN attendance a ON a.shift_id=s.id \
          WHERE {where_clause} AND (a.checked_at IS NOT NULL OR a.status_override<>'' OR a.final_status<>'')"
     );
@@ -533,7 +549,7 @@ pub async fn archive_shifts(
             r.get_str("final_status")
         };
         db.execute(
-            "INSERT INTO attendance_history(day, start, end, name, checked_at, location, note, archived_at, final_status) VALUES(?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO attendance_history(day, start, end, name, checked_at, location, note, archived_at, final_status, checkin_method) VALUES(?,?,?,?,?,?,?,?,?,?)",
             &[
                 r.get_str("day").into(),
                 r.get_str("start").into(),
@@ -544,6 +560,7 @@ pub async fn archive_shifts(
                 r.get_str("note").into(),
                 archived_at.clone().into(),
                 final_st.into(),
+                r.get_str("checkin_method").into(),
             ],
         )
         .await?;
@@ -606,7 +623,7 @@ pub async fn clear_week(db: &DbPool, start_day: &str, end_day: &str, clock: &Sys
 pub async fn attendance_history(db: &DbPool) -> AppResult<Vec<Value>> {
     let rows = db
         .fetch_all(
-            "SELECT id, day, start, end, name, checked_at, location, note, archived_at, final_status FROM attendance_history ORDER BY day DESC, start DESC, id DESC",
+            "SELECT id, day, start, end, name, checked_at, checkin_method, location, note, archived_at, final_status FROM attendance_history ORDER BY day DESC, start DESC, id DESC",
             &[],
         )
         .await?;
@@ -620,6 +637,7 @@ pub async fn attendance_history(db: &DbPool) -> AppResult<Vec<Value>> {
                 "end": r.get_str("end"),
                 "name": r.get_str("name"),
                 "checked_at": r.get_str("checked_at"),
+                "checkin_method": r.get_str("checkin_method"),
                 "location": r.get_str("location"),
                 "note": r.get_str("note"),
                 "archived_at": r.get_str("archived_at"),

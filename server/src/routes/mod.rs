@@ -301,6 +301,7 @@ async fn security_and_telemetry_middleware(
         .record_request(status.as_u16(), t0.elapsed().as_micros() as u64);
 
     let h = resp.headers_mut();
+    h.entry("permissions-policy").or_insert(HeaderValue::from_static("geolocation=()"));
     h.insert(
         http::header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),

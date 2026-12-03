@@ -321,6 +321,9 @@ impl DbPool {
                     .await?;
                 self.ensure_mysql_column("attendance_history", "final_status", "VARCHAR(16) NOT NULL DEFAULT ''")
                     .await?;
+                for table in ["attendance", "attendance_history"] {
+                    self.ensure_mysql_column(table, "checkin_method", "VARCHAR(16) NOT NULL DEFAULT ''").await?;
+                }
 
                 // Phase 5 tracked performance indexes (idempotent)
                 let indexes = [
@@ -342,6 +345,13 @@ impl DbPool {
                     let trimmed = stmt.trim();
                     if !trimmed.is_empty() {
                         sqlx::query(trimmed).execute(p).await?;
+                    }
+                }
+                for table in ["attendance", "attendance_history"] {
+                    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info(?) WHERE name='checkin_method'")
+                        .bind(table).fetch_one(p).await?;
+                    if exists == 0 {
+                        sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN checkin_method TEXT NOT NULL DEFAULT ''")).execute(p).await?;
                     }
                 }
             }

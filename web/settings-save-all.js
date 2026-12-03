@@ -3,7 +3,7 @@
   const cards = [
     ['rulesForm','rules','值班时间'], ['sessionTimeoutForm','rules','自动退出'],
     ['clockForm','clock','系统时间'], ['smtpForm','smtp','SMTP'],
-    ['checkinAccessForm','checkin_manage','打卡网络'], ['ssoConfigForm','sso','SSO'],
+    ['checkinAccessForm','checkin_manage','打卡设置'], ['ssoConfigForm','sso','SSO'],
     ['rootPasswordForm','root','管理员密码'], // Password rotation can revoke the session: save it last.
   ];
   const baseline = new Map();

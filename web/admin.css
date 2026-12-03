@@ -603,6 +603,8 @@
 .data-toolbar .member-search input { min-width: 0; }
 
 .checkin-access-form { max-width: 960px; }
+#captureCheckinCenter { justify-self: start; margin-bottom: 12px; }
+#centerStatus:empty { display: none; }
 .checkin-access-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin: 20px 0; }
 .checkin-access-grid fieldset { min-width: 0; border: 1px solid var(--md-outline); border-radius: var(--md-radius-lg); padding: 20px; }
 .checkin-access-grid legend { color: var(--md-primary); padding: 0 8px; font-size: 16px; font-weight: 600; }

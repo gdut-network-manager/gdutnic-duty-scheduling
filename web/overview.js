@@ -1,6 +1,6 @@
 // Admin overview: monthly attendance stats, current-duty timeline, and this week's board.
 const WEEK_NAMES = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-const STATUS_TEXT = {normal:'正常', late:'迟到', absent:'旷班', pending:'待签到', unconfirmed:'待确认'};
+const STATUS_TEXT = {normal:'正常', on_time:'正常', late:'迟到', absent:'旷班', pending:'待签到', unconfirmed:'待确认'};
 let overviewData = null, overviewToken = 0, detailShiftId = null;
 // Anchor for the week board: any day inside the requested week, or null for this week.
 let overviewWeek = null;
@@ -107,7 +107,8 @@ function openDetail(s) {
     }
     row.append(el('span', 'detail-name', m.name), el('span', 'detail-status', STATUS_TEXT[m.status] || '待签到'));
     row.append(el('span', 'detail-time', m.checked_at
-      ? new Date(m.checked_at).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai'})
+      ? [new Date(m.checked_at).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai'}),
+          {ip:'IP 签到', location:'定位签到'}[m.checkin_method]].filter(Boolean).join(' · ')
       : '未签到'));
     list.append(row);
   }

@@ -418,8 +418,16 @@ SOFTWARE.
               <label for="fieldAccessMode">匹配方式</label><select id="fieldAccessMode" name="field_mode"><option value="exclude">排除以下地址</option><option value="allow">仅允许以下地址</option></select>
               <label for="fieldAccessEntries">IP / 掩码（一行一个）</label><textarea id="fieldAccessEntries" name="field_entries" rows="8" spellcheck="false" placeholder="192.168.1.0/24&#10;localhost" maxlength="20000"></textarea>
             </fieldset>
-          </div><p id="checkinAccessPeer" class="hint"></p><p id="checkinAccessStatus" class="settings-action-status" role="status" aria-live="polite"></p>
-          <button type="submit" class="btn primary">保存网络规则</button>
+          </div><p id="checkinAccessPeer" class="hint"></p>
+          <h3>值班室定位签到</h3>
+          <label class="review-check"><input id="locationEnabled" type="checkbox"><span>启用 IP 和定位两种签到方式</span></label>
+          <p class="hint">启用前请填写值班室 IP 允许名单，并在值班室现场取点。成员任选一种方式即可签到。</p>
+          <button type="button" id="captureCheckinCenter" class="btn tonal">使用当前位置设点</button>
+          <label>值班室中心（纬度，经度）<input id="checkinCenter" readonly placeholder="尚未设点"></label>
+          <p id="centerStatus" class="hint" role="status"></p>
+          <label>签到半径（米）<input id="checkinRadius" type="number" min="1" step="1" inputmode="numeric"></label>
+          <p id="checkinAccessStatus" class="settings-action-status" role="status" aria-live="polite"></p>
+          <button type="submit" class="btn primary">保存打卡设置</button>
         </form>
       </section>
       <section id="ssoSettingsSection" hidden>
@@ -697,7 +705,7 @@ SOFTWARE.
 <script src="/static/member-student-csv.js"></script>
 <script src="/static/settings-save-all.js"></script>
 <script src="/static/settings.js"></script>
-<script src="/static/checkin-access.js"></script>
+<script src="/static/checkin-location.js"></script><script src="/static/checkin-access.js"></script>
 <script src="/static/sso-settings.js"></script>
 <script src="/static/logs.js"></script>
 <script src="/static/data-admin.js"></script>
