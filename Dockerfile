@@ -1,13 +1,13 @@
 # Multi-stage Rust production image for GDUTNIC Duty Scheduling.
-# Uses TUNA mirrors for APT/crates and campus registry for base images by default;
-# override via --build-arg when needed.
+# Use GDUT for APT in both stages and CERNET for the Cargo sparse index.
 ARG RUST_IMAGE=registry.gdut.edu.cn/docker/library/rust:1-slim-bookworm
 ARG RUNTIME_IMAGE=registry.gdut.edu.cn/docker/library/debian:bookworm-slim
+ARG APT_MIRROR=mirrors.gdut.edu.cn
 
 FROM ${RUST_IMAGE} AS builder
 
-ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
-ARG CRATES_MIRROR=sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/
+ARG APT_MIRROR
+ARG CRATES_MIRROR=sparse+https://mirrors.cernet.edu.cn/crates.io-index/
 ARG CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
 
 ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=${CARGO_REGISTRIES_CRATES_IO_PROTOCOL}
@@ -24,7 +24,7 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*; \
     if [ -n "${CRATES_MIRROR}" ]; then \
         mkdir -p "${CARGO_HOME:-/root/.cargo}"; \
-        printf '[source.crates-io]\nreplace-with = "tuna"\n\n[source.tuna]\nregistry = "%s"\n\n[registries.tuna]\nindex = "%s"\n' \
+        printf '[source.crates-io]\nreplace-with = "mirror"\n\n[source.mirror]\nregistry = "%s"\n\n[registries.mirror]\nindex = "%s"\n' \
             "${CRATES_MIRROR}" "${CRATES_MIRROR}" \
             > "${CARGO_HOME:-/root/.cargo}/config.toml"; \
     fi
@@ -42,7 +42,7 @@ RUN --mount=type=cache,target=/build/target,sharing=locked \
 
 FROM ${RUNTIME_IMAGE}
 
-ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
+ARG APT_MIRROR
 
 ENV TZ=Asia/Shanghai \
     PORT=50025 \
