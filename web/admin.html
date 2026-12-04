@@ -421,8 +421,11 @@ SOFTWARE.
           </div><p id="checkinAccessPeer" class="hint"></p>
           <h3>值班室定位签到</h3>
           <label class="review-check"><input id="locationEnabled" type="checkbox"><span>启用 IP 和定位两种签到方式</span></label>
-          <p class="hint">启用前请填写值班室 IP 允许名单，并在值班室现场取点。成员任选一种方式即可签到。</p>
-          <button type="button" id="captureCheckinCenter" class="btn tonal">使用当前位置设点</button>
+          <p class="hint">填写值班室 IP 允许名单，并在地图上选择值班室，或到现场用设备定位。成员任选一种方式即可签到。</p>
+          <div class="checkin-point-actions">
+            <button type="button" id="pickCheckinCenter" class="btn tonal" aria-haspopup="dialog">在地图上选点</button>
+            <button type="button" id="captureCheckinCenter" class="btn tonal">使用当前位置设点</button>
+          </div>
           <label>值班室中心（纬度，经度）<input id="checkinCenter" readonly placeholder="尚未设点"></label>
           <p id="centerStatus" class="hint" role="status"></p>
           <label>签到半径（米）<input id="checkinRadius" type="number" min="1" step="1" inputmode="numeric"></label>
@@ -511,6 +514,18 @@ SOFTWARE.
           </div>
         </div>
       </section>
+
+      <dialog id="checkinMapDialog" aria-labelledby="checkinMapTitle">
+        <form id="checkinMapForm">
+          <h2 id="checkinMapTitle">选择值班室位置</h2>
+          <div id="checkinMapFrame"></div>
+          <p class="hint"><a href="https://lbs.amap.com/tools/picker" target="_blank" rel="noopener noreferrer">打开高德坐标拾取器（新窗口）</a>，也可将选中的经度、纬度粘贴到下方。</p>
+          <label for="checkinMapPoint">高德坐标（经度，纬度）</label>
+          <input id="checkinMapPoint" required autocomplete="off" placeholder="例如：113.390000,23.040000">
+          <p id="checkinMapStatus" class="hint" role="status"></p>
+          <div class="actions"><button type="button" id="cancelCheckinMap" class="btn tonal">取消</button><button type="submit" class="btn primary">使用此位置</button></div>
+        </form>
+      </dialog>
 
       <dialog id="dataEditDialog">
         <form id="dataEditForm">
@@ -705,7 +720,7 @@ SOFTWARE.
 <script src="/static/member-student-csv.js"></script>
 <script src="/static/settings-save-all.js"></script>
 <script src="/static/settings.js"></script>
-<script src="/static/checkin-location.js"></script><script src="/static/checkin-access.js"></script>
+<script src="/static/checkin-location.js"></script><script src="/static/checkin-map.js"></script><script src="/static/checkin-access.js"></script>
 <script src="/static/sso-settings.js"></script>
 <script src="/static/logs.js"></script>
 <script src="/static/data-admin.js"></script>

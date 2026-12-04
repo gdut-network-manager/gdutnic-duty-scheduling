@@ -86,6 +86,8 @@ secrets:
 
 已有 Secret 至少需要 `MYSQL_PASSWORD`、`SESSION_SECRET`；`KEYCLOAK_CLIENT_SECRET` 可选；`mysql.enabled=true` 时还需要 `MYSQL_ROOT_PASSWORD`。
 
+管理员地图选点可使用同一个 Secret 中的 `AMAP_WEB_KEY` 和 `AMAP_JS_CODE`。Chart 管理 Secret 时，在私有部署 values 的 `secrets.data` 下填写这两项；使用已有 Secret 时，在其中添加同名键。高德凭据不会随机生成，两项都配置后才启用内嵌地图。未设置不影响 Pod 启动或现场定位。单独更新 Secret 后，需重启应用 Pod 才能读取新的环境变量。
+
 ## 探针
 
 - `/healthz`：进程存活，不查数据库，用于 liveness/startup。

@@ -80,7 +80,7 @@ impl LocationSettings {
             return Err(AppError::bad_request("签到半径必须大于 0 米"));
         }
         if self.enabled && (self.center.is_none() || self.radius.is_none()) {
-            return Err(AppError::bad_request("请先在值班室获取中心点并设置签到半径"));
+            return Err(AppError::bad_request("请先选择值班室中心并设置签到半径"));
         }
         Ok(())
     }
