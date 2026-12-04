@@ -31,14 +31,13 @@ RUN set -eux; \
 
 WORKDIR /build
 
-# Cache dependency compilation separately from source edits
-COPY server/Cargo.toml server/Cargo.lock* ./
-RUN mkdir -p src && echo "fn main() {}" > src/main.rs \
- && cargo build --release --locked || cargo build --release \
- && rm -rf src
-
+# Build the real target and reuse compiled dependencies across source edits.
+COPY server/Cargo.toml server/Cargo.lock ./
 COPY server/src ./src
-RUN touch src/main.rs && cargo build --release
+RUN --mount=type=cache,target=/build/target,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    touch src/main.rs && cargo build --release --locked \
+    && cp target/release/gdutnic-server /build/gdutnic-server
 
 
 FROM ${RUNTIME_IMAGE}
@@ -67,7 +66,7 @@ RUN groupadd --gid 10001 app \
  && mkdir -p /app/data \
  && chown -R 10001:10001 /app
 
-COPY --from=builder --chown=10001:10001 /build/target/release/gdutnic-server /usr/local/bin/gdutnic-server
+COPY --from=builder --chown=10001:10001 /build/gdutnic-server /usr/local/bin/gdutnic-server
 COPY --chown=10001:10001 web ./web
 COPY --chown=10001:10001 icon ./icon
 COPY --chown=10001:10001 sql ./sql

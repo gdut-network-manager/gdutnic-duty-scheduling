@@ -605,7 +605,28 @@
 .checkin-access-form { max-width: 960px; }
 .checkin-point-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 #checkinMapDialog { width: 640px; }
-#checkinMapFrame iframe { width: 100%; height: min(48dvh, 420px); border: 1px solid var(--md-outline); border-radius: var(--md-radius-lg); }
+#checkinMapDialog:has(iframe) {
+  width: calc(100% - 48px);
+  max-width: 1440px;
+  height: calc(100dvh - 48px);
+  max-height: none;
+}
+#checkinMapForm:has(iframe) {
+  display: grid;
+  grid-template-rows: auto minmax(200px, 1fr) repeat(5, auto);
+  height: 100%;
+}
+#checkinMapFrame iframe { display: block; width: 100%; height: 100%; border: 1px solid var(--md-outline); border-radius: var(--md-radius-lg); }
+@media (max-width: 650px), (max-height: 520px) {
+  #checkinMapDialog:has(iframe) {
+    width: 100%;
+    max-width: none;
+    height: 100dvh;
+    border-radius: 0;
+    padding: 12px;
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+}
 #checkinMapPoint { width: 100%; }
 #centerStatus:empty { display: none; }
 .checkin-access-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin: 20px 0; }

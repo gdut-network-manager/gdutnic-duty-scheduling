@@ -174,7 +174,6 @@ pub async fn list_day(
 
 #[derive(Debug, Clone)]
 pub struct AttendanceRec {
-    pub shift_id: i64,
     pub name: String,
     pub checked_at: Option<String>,
     pub checkin_method: String,
@@ -199,7 +198,6 @@ pub async fn load_attendance_for_shifts(
     for r in rows {
         let sid = r.get_i64("shift_id");
         grouped.entry(sid).or_default().push(AttendanceRec {
-            shift_id: sid,
             name: r.get_str("name"),
             checked_at: r.get_opt_str("checked_at"),
             checkin_method: r.get_str("checkin_method"),

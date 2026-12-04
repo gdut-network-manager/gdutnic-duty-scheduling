@@ -92,7 +92,7 @@ pub async fn resolve_member(state: &AppState, headers: &HeaderMap) -> AppResult<
         return Ok(None);
     }
     let idle_cfg = state.session_idle.load();
-    if session::get_valid_session(&state.db, &idle_cfg, sid, "member", username)
+    if session::valid_session_expiry(&state.db, &idle_cfg, sid, "member", username)
         .await?
         .is_none()
     {
@@ -142,7 +142,7 @@ pub async fn resolve_admin(state: &AppState, headers: &HeaderMap) -> AppResult<O
         return Ok(None);
     }
     let idle_cfg = state.session_idle.load();
-    if session::get_valid_session(&state.db, &idle_cfg, &sid, "admin", &username)
+    if session::valid_session_expiry(&state.db, &idle_cfg, &sid, "admin", &username)
         .await?
         .is_none()
     {

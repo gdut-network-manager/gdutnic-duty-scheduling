@@ -82,6 +82,7 @@ docker-build-and-push:
     - name: registry.gdut.edu.cn/docker/library/docker:stable
   variables:
     DOCKER_CLI_EXPERIMENTAL: "enabled"
+    DOCKER_BUILDKIT: "1"
   script:
     - |
       set -eu

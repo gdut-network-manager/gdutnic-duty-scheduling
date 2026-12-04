@@ -474,20 +474,13 @@ pub async fn session_idle(
             "expires_at": null,
         })));
     };
-    let st = session::get_valid_session(&state.db, &idle_cfg, &auth.sid, auth.role, &auth.username)
+    let expires_at = session::valid_session_expiry(&state.db, &idle_cfg, &auth.sid, auth.role, &auth.username)
         .await?;
-    match st {
-        Some(s) => Ok(Json(json!({
-            "logged_in": true,
-            "server_now": now,
-            "expires_at": s.expires_at,
-        }))),
-        None => Ok(Json(json!({
-            "logged_in": false,
-            "server_now": now,
-            "expires_at": null,
-        }))),
-    }
+    Ok(Json(json!({
+        "logged_in": expires_at.is_some(),
+        "server_now": now,
+        "expires_at": expires_at,
+    })))
 }
 
 pub async fn session_activity(
