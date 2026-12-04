@@ -6,7 +6,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::Utc;
 use dashmap::DashMap;
-use jsonwebtoken::{decode, decode_header, jwk::JwkSet, DecodingKey, Validation};
+use jsonwebtoken::{decode, decode_header, jwk::Jwk, Algorithm, DecodingKey, Validation};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -14,6 +14,48 @@ use std::time::{Duration, Instant};
 
 const DISCOVERY_TTL: Duration = Duration::from_secs(600);
 const JWKS_TTL: Duration = Duration::from_secs(300);
+
+#[derive(Clone, Deserialize)]
+struct PublicKeySet {
+    // Providers can advertise algorithms that jsonwebtoken does not implement.
+    keys: Vec<Value>,
+}
+
+impl PublicKeySet {
+    fn signing_key(&self, kid: Option<&str>, alg: Algorithm) -> AppResult<Option<DecodingKey>> {
+        use Algorithm::*;
+        let (kty, curve) = match alg {
+            RS256 | RS384 | RS512 | PS256 | PS384 | PS512 => ("RSA", None),
+            ES256 => ("EC", Some("P-256")),
+            ES384 => ("EC", Some("P-384")),
+            EdDSA => ("OKP", Some("Ed25519")),
+            HS256 | HS384 | HS512 => return Err(AppError::unauthorized("不支持的 SSO 签名算法")),
+        };
+        let mut matches = self.keys.iter().filter(|key| {
+            key["kty"] == kty
+                && curve.is_none_or(|crv| key["crv"] == crv)
+                && kid.is_none_or(|id| key["kid"] == id)
+                && key.get("alg").is_none_or(|v| {
+                    v.as_str().and_then(|name| name.parse().ok()) == Some(alg)
+                })
+                && key.get("use").is_none_or(|v| v == "sig")
+                && key.get("key_ops").is_none_or(|ops| {
+                    ops.as_array()
+                        .is_some_and(|ops| ops.iter().any(|op| op == "verify"))
+                })
+        });
+        let Some(key) = matches.next() else {
+            return Ok(None);
+        };
+        if matches.next().is_some() {
+            return Err(AppError::unauthorized("存在多个匹配的 JWKS 签名公钥"));
+        }
+        let jwk = Jwk::deserialize(key).map_err(|_| AppError::unauthorized("JWKS 公钥格式无效"))?;
+        DecodingKey::from_jwk(&jwk)
+            .map(Some)
+            .map_err(|_| AppError::unauthorized("JWKS 公钥格式无效"))
+    }
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct OidcDiscovery {
@@ -29,7 +71,7 @@ pub struct OidcDiscovery {
 #[derive(Default)]
 pub struct OidcCache {
     discovery: DashMap<String, (Instant, OidcDiscovery)>,
-    jwks: DashMap<String, (Instant, JwkSet)>,
+    jwks: DashMap<String, (Instant, PublicKeySet)>,
 }
 
 impl OidcCache {
@@ -69,12 +111,12 @@ impl OidcCache {
         Ok(doc)
     }
 
-    pub async fn get_jwks(
+    async fn get_jwks(
         &self,
         client: &reqwest::Client,
         jwks_uri: &str,
         force_refresh: bool,
-    ) -> AppResult<JwkSet> {
+    ) -> AppResult<PublicKeySet> {
         if !force_refresh {
             if let Some(entry) = self.jwks.get(jwks_uri) {
                 if entry.0.elapsed() < JWKS_TTL {
@@ -93,7 +135,7 @@ impl OidcCache {
                 resp.status()
             )));
         }
-        let set: JwkSet = resp
+        let set: PublicKeySet = resp
             .json()
             .await
             .map_err(|e| AppError::bad_request(format!("JWKS 解析失败: {e}")))?;
@@ -233,18 +275,15 @@ pub async fn exchange_and_verify(
         .map_err(|_| AppError::unauthorized("无效的 ID Token 头"))?;
     let kid = header.kid.as_deref();
 
-    // Try cached JWKS first; if kid not found (key rotation!), force-refresh JWKS once.
-    let mut jwks = cache.get_jwks(client, &disc.jwks_uri, false).await?;
-    let mut jwk = kid.and_then(|k| jwks.find(k)).cloned();
-    if jwk.is_none() && kid.is_some() {
-        jwks = cache.get_jwks(client, &disc.jwks_uri, true).await?;
-        jwk = kid.and_then(|k| jwks.find(k)).cloned();
-    }
-    let key_jwk = jwk
-        .or_else(|| jwks.keys.first().cloned())
-        .ok_or_else(|| AppError::unauthorized("未找到匹配的 JWKS 公钥"))?;
-    let decoding_key = DecodingKey::from_jwk(&key_jwk)
-        .map_err(|_| AppError::unauthorized("JWKS 公钥格式无效"))?;
+    let jwks = cache.get_jwks(client, &disc.jwks_uri, false).await?;
+    let decoding_key = match jwks.signing_key(kid, header.alg)? {
+        Some(key) => key,
+        None => cache
+            .get_jwks(client, &disc.jwks_uri, true)
+            .await?
+            .signing_key(kid, header.alg)?
+            .ok_or_else(|| AppError::unauthorized("未找到匹配的 JWKS 签名公钥"))?,
+    };
 
     let mut validation = Validation::new(header.alg);
     validation.set_issuer(&[disc.issuer.as_str(), sso.issuer.as_str()]);
@@ -277,4 +316,35 @@ pub async fn unlink_member_sso(db: &DbPool, username: &str) -> AppResult<()> {
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selects_signing_key_from_mixed_provider_jwks() {
+        let set: PublicKeySet = serde_json::from_value(json!({"keys": [
+            {"kty":"EC", "crv":"P-521", "kid":"other", "alg":"ES512", "use":"sig"},
+            {"kty":"RSA", "kid":"active", "use":"enc"},
+            {"kty":"RSA", "kid":"active", "alg":"PS256"},
+            {"kty":"RSA", "kid":"active", "key_ops":["encrypt"]},
+            {"kty":"RSA", "kid":"active", "alg":"RS256", "use":"sig", "key_ops":["verify"],
+             "n":"AQAB", "e":"AQAB"}
+        ]})).unwrap();
+        assert!(set.signing_key(Some("active"), Algorithm::RS256).unwrap().is_some());
+        assert!(set.signing_key(Some("unknown"), Algorithm::RS256).unwrap().is_none());
+        assert!(set.signing_key(Some("active"), Algorithm::HS256).is_err());
+    }
+
+    #[test]
+    fn requires_unique_compatible_key_even_without_kid() {
+        let key = json!({"kty":"RSA", "kid":"first", "n":"AQAB", "e":"AQAB"});
+        let mut set = PublicKeySet { keys: vec![key.clone()] };
+        assert!(set.signing_key(None, Algorithm::RS256).unwrap().is_some());
+        set.keys.push(key);
+        assert!(set.signing_key(Some("first"), Algorithm::RS256).is_err());
+        set.keys[1]["kid"] = json!("second");
+        assert!(set.signing_key(None, Algorithm::RS256).is_err());
+    }
 }
