@@ -83,6 +83,9 @@ secrets:
     SESSION_SECRET: ""
     KEYCLOAK_CLIENT_SECRET: ""
     MYSQL_ROOT_PASSWORD: ""
+    # Optional AMap browser credentials for the admin location picker; never generated.
+    AMAP_WEB_KEY: ""
+    AMAP_JS_CODE: ""
 
 database:
   backend: mysql

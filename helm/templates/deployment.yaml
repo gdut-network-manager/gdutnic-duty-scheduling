@@ -68,6 +68,10 @@ spec:
           {{- $_ := set $env "MYSQL_PASSWORD" (dict "valueFrom" (dict "secretKeyRef" (dict "name" (include "duty-scheduling.secretName" .) "key" "MYSQL_PASSWORD"))) -}}
           {{- $_ := set $env "SESSION_SECRET" (dict "valueFrom" (dict "secretKeyRef" (dict "name" (include "duty-scheduling.secretName" .) "key" "SESSION_SECRET"))) -}}
           {{- $_ := set $env "KEYCLOAK_CLIENT_SECRET" (dict "valueFrom" (dict "secretKeyRef" (dict "name" (include "duty-scheduling.secretName" .) "key" "KEYCLOAK_CLIENT_SECRET" "optional" true))) -}}
+          {{- $secretName := include "duty-scheduling.secretName" . -}}
+          {{- range $key := list "AMAP_WEB_KEY" "AMAP_JS_CODE" -}}
+          {{- $_ := set $env $key (dict "valueFrom" (dict "secretKeyRef" (dict "name" $secretName "key" $key "optional" true))) -}}
+          {{- end -}}
           {{- $_ := set $env "KEYCLOAK_ENABLED" (dict "value" (toString .Values.keycloak.enabled)) -}}
           {{- $_ := set $env "KEYCLOAK_ISSUER" (dict "value" (toString .Values.keycloak.issuer)) -}}
           {{- $_ := set $env "KEYCLOAK_CLIENT_ID" (dict "value" (toString .Values.keycloak.clientId)) -}}

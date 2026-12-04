@@ -563,6 +563,9 @@ pub async fn admin_checkin_access_get(
     Ok(Json(json!({
         "rules": cfg.to_json(),
         "network_access": cfg.status_json(&ip),
+        "amap_picker": std::env::var("AMAP_WEB_KEY").ok().zip(std::env::var("AMAP_JS_CODE").ok())
+            .filter(|(key, code)| !key.trim().is_empty() && !code.trim().is_empty())
+            .map(|(key, code)| json!({"key": key.trim(), "jscode": code.trim()})),
     })))
 }
 

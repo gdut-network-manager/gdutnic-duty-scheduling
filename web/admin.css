@@ -603,7 +603,10 @@
 .data-toolbar .member-search input { min-width: 0; }
 
 .checkin-access-form { max-width: 960px; }
-#captureCheckinCenter { justify-self: start; margin-bottom: 12px; }
+.checkin-point-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+#checkinMapDialog { width: 640px; }
+#checkinMapFrame iframe { width: 100%; height: min(48dvh, 420px); border: 1px solid var(--md-outline); border-radius: var(--md-radius-lg); }
+#checkinMapPoint { width: 100%; }
 #centerStatus:empty { display: none; }
 .checkin-access-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin: 20px 0; }
 .checkin-access-grid fieldset { min-width: 0; border: 1px solid var(--md-outline); border-radius: var(--md-radius-lg); padding: 20px; }
