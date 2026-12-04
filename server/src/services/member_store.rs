@@ -16,11 +16,7 @@ pub const MAX_CSV_ROWS: usize = 10_000;
 pub struct AccountRow {
     pub username: String,
     pub password: String,
-    pub student_id: String,
     pub active: bool,
-    pub group_id: String,
-    pub sso_id: String,
-    pub sso_auto_link_blocked: bool,
 }
 
 impl AccountRow {
@@ -28,11 +24,7 @@ impl AccountRow {
         Self {
             username: r.get_str("username"),
             password: r.get_str("password"),
-            student_id: r.get_str("student_id"),
             active: r.get_bool("active"),
-            group_id: r.get_str("group_id"),
-            sso_id: r.get_str("sso_id"),
-            sso_auto_link_blocked: r.get_bool("sso_auto_link_blocked"),
         }
     }
 }
@@ -46,7 +38,7 @@ pub async fn resolve_login_account(db: &DbPool, ident: &str) -> AppResult<Option
     }
     let rows = db
         .fetch_all(
-            "SELECT username, password, student_id, active, group_id, sso_id, sso_auto_link_blocked \
+            "SELECT username, password, active \
              FROM member_accounts WHERE username=? OR (student_id<>'' AND student_id=?)",
             &[trimmed.into(), trimmed.into()],
         )

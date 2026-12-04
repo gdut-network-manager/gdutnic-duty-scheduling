@@ -61,11 +61,6 @@ impl RootAdminStore {
         }
     }
 
-    pub fn reload(&self) {
-        let data = load_from_disk(&self.path);
-        self.cache.store(Arc::new(data));
-    }
-
     pub fn get(&self) -> Option<RootAdminData> {
         self.cache.load().as_ref().clone()
     }

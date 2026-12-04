@@ -58,17 +58,6 @@ impl SessionIdleConfig {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct SessionState {
-    pub id: String,
-    pub kind: String,
-    pub username: String,
-    pub last_activity: f64,
-    pub expires_at: f64,
-    pub sso_identity: String,
-    pub last_response: f64,
-}
-
 pub fn now_unix_f64() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -143,19 +132,19 @@ pub async fn create_session(
     Ok(sid)
 }
 
-pub async fn get_valid_session(
+pub async fn valid_session_expiry(
     db: &DbPool,
     idle_cfg: &SessionIdleConfig,
     sid: &str,
     kind: &str,
     username: &str,
-) -> AppResult<Option<SessionState>> {
+) -> AppResult<Option<f64>> {
     if sid.is_empty() {
         return Ok(None);
     }
     let row = db
         .fetch_optional(
-            "SELECT id, kind, username, last_activity, expires_at, sso_identity, last_response FROM login_sessions WHERE id=? AND kind=? AND username=?",
+            "SELECT expires_at, last_response FROM login_sessions WHERE id=? AND kind=? AND username=?",
             &[sid.into(), kind.into(), username.into()],
         )
         .await?;
@@ -169,15 +158,7 @@ pub async fn get_valid_session(
     if expires_at <= now || (last_response > 0.0 && now - last_response > resp_timeout) {
         return Ok(None);
     }
-    Ok(Some(SessionState {
-        id: r.get_str("id"),
-        kind: r.get_str("kind"),
-        username: r.get_str("username"),
-        last_activity: r.get_f64("last_activity"),
-        expires_at,
-        sso_identity: r.get_str("sso_identity"),
-        last_response,
-    }))
+    Ok(Some(expires_at))
 }
 
 pub async fn touch_session(

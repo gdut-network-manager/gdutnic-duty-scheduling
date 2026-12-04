@@ -214,16 +214,6 @@ pub async fn permissions_of(
     Ok(expand_derived(decode_perms(&stored)))
 }
 
-pub async fn has_permission(
-    db: &DbPool,
-    root_admin: &RootAdminStore,
-    username: &str,
-    perm: &str,
-) -> AppResult<bool> {
-    let perms = permissions_of(db, root_admin, username).await?;
-    Ok(perms.contains(perm))
-}
-
 pub async fn list_groups(db: &DbPool) -> AppResult<Vec<PermissionGroup>> {
     let rows = db
         .fetch_all(
