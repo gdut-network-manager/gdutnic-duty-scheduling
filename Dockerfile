@@ -1,5 +1,5 @@
 # Multi-stage Rust production image for GDUTNIC Duty Scheduling.
-# Use GDUT for APT in both stages and CERNET for the Cargo sparse index.
+# Use GDUT for APT in both stages and for the Cargo sparse index.
 ARG RUST_IMAGE=registry.gdut.edu.cn/docker/library/rust:1-slim-bookworm
 ARG RUNTIME_IMAGE=registry.gdut.edu.cn/docker/library/debian:bookworm-slim
 ARG APT_MIRROR=mirrors.gdut.edu.cn
@@ -7,7 +7,7 @@ ARG APT_MIRROR=mirrors.gdut.edu.cn
 FROM ${RUST_IMAGE} AS builder
 
 ARG APT_MIRROR
-ARG CRATES_MIRROR=sparse+https://mirrors.cernet.edu.cn/crates.io-index/
+ARG CRATES_MIRROR=sparse+https://repo.gdut.edu.cn/repository/crates.io-index/
 ARG CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
 
 ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=${CARGO_REGISTRIES_CRATES_IO_PROTOCOL}
