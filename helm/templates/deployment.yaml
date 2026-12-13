@@ -84,6 +84,23 @@ spec:
           {{- if .Values.publicBaseUrl -}}
           {{- $_ := set $env "PUBLIC_BASE_URL" (dict "value" (toString .Values.publicBaseUrl)) -}}
           {{- end -}}
+          {{- $storage := .Values.opinionStorage | default dict -}}
+          {{- $s3 := $storage.s3 | default dict -}}
+          {{- with $storage.backend -}}
+          {{- if not (has . (list "local" "s3")) }}{{ fail "opinionStorage.backend must be local or s3" }}{{ end -}}
+          {{- $_ := set $env "OPINION_STORAGE" (dict "value" .) -}}
+          {{- end -}}
+          {{- range $field := list "endpoint" "bucket" "region" "prefix" -}}
+          {{- with get $s3 $field -}}
+          {{- $_ := set $env (printf "OPINION_S3_%s" (upper $field)) (dict "value" (toString .)) -}}
+          {{- end -}}
+          {{- end -}}
+          {{- with $s3.existingSecret -}}
+          {{- $credentials := . -}}
+          {{- range $key := list "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" -}}
+          {{- $_ := set $env $key (dict "valueFrom" (dict "secretKeyRef" (dict "name" $credentials "key" $key))) -}}
+          {{- end -}}
+          {{- end -}}
           {{- range $key, $value := .Values.environment -}}
           {{- $_ := set $env $key (dict "value" (toString $value)) -}}
           {{- end -}}

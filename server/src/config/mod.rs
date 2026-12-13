@@ -50,6 +50,7 @@ pub struct AppConfig {
     pub public_base_url: Option<String>,
     pub client_ip_header: String,
     pub trusted_proxies: Vec<IpNet>,
+    pub upload_opinions_to_s3: bool,
     pub opinion_s3: Option<S3Config>,
     pub max_pbkdf2_concurrency: usize,
     pub max_long_poll_connections: usize,
@@ -164,15 +165,45 @@ impl AppConfig {
             .unwrap_or_else(|_| "local".to_string())
             .trim()
             .to_lowercase();
-        let opinion_s3 = if opinion_storage == "s3" {
+        anyhow::ensure!(
+            matches!(opinion_storage.as_str(), "local" | "s3"),
+            "OPINION_STORAGE 必须为 local 或 s3"
+        );
+        let upload_opinions_to_s3 = opinion_storage == "s3";
+        // Keep access to previously uploaded screenshots after switching back to local.
+        let has_archive = [
+            "OPINION_S3_ENDPOINT",
+            "OPINION_S3_BUCKET",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+        ]
+        .iter()
+        .all(|key| env::var(key).is_ok_and(|v| !v.trim().is_empty()));
+        let opinion_s3 = if upload_opinions_to_s3 || has_archive {
+            let required = |name: &str| -> anyhow::Result<String> {
+                let value = env::var(name).unwrap_or_default();
+                anyhow::ensure!(!value.trim().is_empty(), "舆情截图 S3 配置缺少 {name}");
+                Ok(value)
+            };
+            let endpoint = required("OPINION_S3_ENDPOINT")?;
+            let url = url::Url::parse(&endpoint)?;
+            anyhow::ensure!(
+                matches!(url.scheme(), "http" | "https")
+                    && url.host().is_some()
+                    && url.path() == "/"
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+                    && url.username().is_empty()
+                    && url.password().is_none(),
+                "OPINION_S3_ENDPOINT 应为不含路径和凭据的 HTTP(S) 服务地址"
+            );
             Some(S3Config {
-                endpoint: env::var("OPINION_S3_ENDPOINT").unwrap_or_default(),
-                bucket: env::var("OPINION_S3_BUCKET").unwrap_or_default(),
+                endpoint,
+                bucket: required("OPINION_S3_BUCKET")?,
                 region: env::var("OPINION_S3_REGION").unwrap_or_else(|_| "us-east-1".to_string()),
-                prefix: env::var("OPINION_S3_PREFIX")
-                    .unwrap_or_else(|_| "opinion-attachments".to_string()),
-                access_key: env::var("AWS_ACCESS_KEY_ID").unwrap_or_default(),
-                secret_key: env::var("AWS_SECRET_ACCESS_KEY").unwrap_or_default(),
+                prefix: env::var("OPINION_S3_PREFIX").unwrap_or_else(|_| "opinion-attachments".to_string()),
+                access_key: required("AWS_ACCESS_KEY_ID")?,
+                secret_key: required("AWS_SECRET_ACCESS_KEY")?,
             })
         } else {
             None
@@ -213,6 +244,7 @@ impl AppConfig {
             public_base_url,
             client_ip_header,
             trusted_proxies,
+            upload_opinions_to_s3,
             opinion_s3,
             max_pbkdf2_concurrency,
             max_long_poll_connections,

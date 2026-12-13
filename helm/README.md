@@ -40,6 +40,10 @@ helm upgrade --install duty-scheduling \
 | `clientIpHeader` | 最外层代理覆盖写入的真实 IP 头，须通过 environment.LOGIN_TRUSTED_PROXIES 指定受信任的直连代理 IP 或 CIDR | 空 |
 | `publicBaseUrl` | 启动日志中管理员入口的公开地址 | 空 |
 | `sessionHttpsOnly` | `1` 时 Cookie 只走 HTTPS；空 = 不设置 | 空 |
+| `opinionStorage.backend` | 舆情截图存储，`local` 或 `s3` | 留空，应用默认 `local` |
+| `opinionStorage.s3.endpoint` / `bucket` | S3 API 地址和私有桶名 | 空 |
+| `opinionStorage.s3.region` / `prefix` | 区域和对象前缀 | `us-east-1` / `opinion-attachments` |
+| `opinionStorage.s3.existingSecret` | [同命名空间的凭据 Secret](../docs/kubernetes.md#舆情截图存储)，含 `AWS_ACCESS_KEY_ID` 和 `AWS_SECRET_ACCESS_KEY` | 空 |
 | `environment` | 额外非敏感环境变量，覆盖上面这些字段渲染出的同名变量 | `{}` |
 | `extraEnv` | 原始 env 列表，支持 `valueFrom`，优先级最高 | `[]` |
 | `envFromSecrets` | 额外导入的 Secret 列表（只能是 chart 未定义的变量） | `[]` |

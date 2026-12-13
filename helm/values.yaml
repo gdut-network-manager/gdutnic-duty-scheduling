@@ -132,6 +132,16 @@ keycloak:
   redirectUri: ""
   usernameClaim: ""
 
+# 舆情截图：backend 设为 s3 使用私有 MinIO/S3。留空沿用环境变量，应用默认 local。
+opinionStorage:
+  backend: ""  # local | s3
+  s3:
+    endpoint: ""  # https://minio.example.internal:9000
+    bucket: ""
+    region: ""  # default: us-east-1
+    prefix: ""  # default: opinion-attachments
+    existingSecret: ""  # keys: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
+
 # Extra non-secret environment variables, for example MYSQL_SSL_CA or SMTP values.
 # These override the values rendered from the fields above.
 environment: {}

@@ -209,23 +209,29 @@ upstream 用 `http://duty-scheduling.gdutnic.svc.cluster.local:80`。
 
 ### 舆情截图存储
 
-默认 `OPINION_STORAGE=local`，使用 `/app/data/opinion-attachments/`，请启用持久化。若改用 MinIO 或其他 S3 兼容服务，先建**私有** bucket，并让应用 Pod 可以访问 endpoint；不需要向浏览器暴露 bucket。以下为 Helm values 示例：
+默认 `OPINION_STORAGE=local`，使用 `/app/data/opinion-attachments/`，请启用持久化。若改用 MinIO 或其他 S3 兼容服务，先建**私有** bucket，并让应用 Pod 可以访问 S3 API 地址。将 `AWS_ACCESS_KEY_ID` 和 `AWS_SECRET_ACCESS_KEY` 分两行写入本地凭据文件（`键=值`，不要提交到仓库），在应用所在命名空间创建 Secret：
+
+```bash
+kubectl -n gdutnic create secret generic duty-opinion-storage --from-env-file=./data/s3-credentials.env
+```
+
+将以下配置合并到部署使用的 values 文件，再按原命令升级 Helm release：
 
 ```yaml
-environment:
-  OPINION_STORAGE: s3
-  OPINION_S3_ENDPOINT: https://minio.example.internal
-  OPINION_S3_BUCKET: duty-private
-  OPINION_S3_REGION: us-east-1
-  OPINION_S3_PREFIX: opinion-attachments
-envFromSecrets:
-  - duty-opinion-storage   # AWS_ACCESS_KEY_ID、AWS_SECRET_ACCESS_KEY
+opinionStorage:
+  backend: s3
+  s3:
+    endpoint: https://minio.example.internal
+    bucket: duty-private
+    region: us-east-1
+    prefix: opinion-attachments
+    existingSecret: duty-opinion-storage
 ingress:
   annotations:
     nginx.ingress.kubernetes.io/proxy-body-size: "32m"
 ```
 
-SDK 使用 path-style 寻址；凭据只需对应前缀的 GetObject、PutObject、DeleteObject 权限。单机部署用相同名称的环境变量。外层 Nginx 的 `client_max_body_size` 也须容纳 6 × 5 MiB 加表单开销（例如 `32m`）。
+使用 path-style 寻址，endpoint 只填协议、主机和可选端口；凭据只需对应前缀的 GetObject、PutObject、DeleteObject 权限。仅更新 Secret 时需重启应用 Pod。旧配置 `environment` 和 `extraEnv` 仍可用，且会覆盖同名变量；避免同时配置两处。[Docker 配置示例](../README.md#舆情截图存储)。外层 Nginx 的 `client_max_body_size` 也须容纳 6 × 5 MiB 加表单开销（例如 `32m`）。
 
 更改 `OPINION_STORAGE` 仅影响新上传：旧附件按索引中的后端、bucket、对象键读写。保留原 PVC，以及仍被引用的 S3 endpoint、bucket 和访问权限；更换到不相通的另一套 S3 服务需单独迁移旧对象。存储不可用不会自动切换后端。移除截图后立即取消站内读取，后台定期回收文件，存储暂不可用时会重试。备份要覆盖数据库索引、数据卷和仍在使用的私有对象前缀，并按同一时间点恢复。
 

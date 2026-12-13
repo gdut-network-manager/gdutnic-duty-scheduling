@@ -1,11 +1,37 @@
 services:
+  # Opt in with: docker compose --env-file data/.env --profile app up -d --build
+  app:
+    profiles: [app]
+    build: .
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-gdutnic}
+      MYSQL_USER: ${MYSQL_USER:-gdutnic}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请先设置 MYSQL_PASSWORD}
+      OPINION_STORAGE: ${OPINION_STORAGE:-local}
+      OPINION_S3_ENDPOINT: ${OPINION_S3_ENDPOINT:-}
+      OPINION_S3_BUCKET: ${OPINION_S3_BUCKET:-}
+      OPINION_S3_REGION: ${OPINION_S3_REGION:-us-east-1}
+      OPINION_S3_PREFIX: ${OPINION_S3_PREFIX:-opinion-attachments}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+    ports:
+      - "127.0.0.1:${APP_PORT:-50025}:50025"
+    volumes:
+      - app-data:/app/data
+
   mysql:
     image: mysql:8.4
     restart: unless-stopped
     environment:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-gdutnic}
       MYSQL_USER: ${MYSQL_USER:-gdutnic}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请先运行 python -m server.init_data，再使用 --env-file data/.env 启动}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请在 data/.env 中设置 MYSQL_PASSWORD}
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请在 data/.env 中设置 MYSQL_ROOT_PASSWORD}
     ports:
       - "127.0.0.1:${MYSQL_PORT:-3307}:3306"
@@ -17,3 +43,6 @@ services:
       interval: 5s
       timeout: 5s
       retries: 30
+
+volumes:
+  app-data:
