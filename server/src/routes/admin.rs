@@ -632,7 +632,7 @@ pub async fn admin_smtp_test(
     let adm = require_admin_perm(&state, &headers, "smtp").await?;
     let to = body.get("to").and_then(Value::as_str).unwrap_or("").trim();
     let cfg = admin_store::load_smtp_config(&state.db).await?;
-    push_reports::send_email(&cfg, to, "GDUTNIC 排班签到测试邮件", "SMTP 发信配置测试成功。").await?;
+    push_reports::send_email(&cfg, to, "GDUTNIC 排班签到测试邮件", "SMTP 发信配置测试成功。", None).await?;
     let _ = operation_log::record(&state.db, &adm.username, "admin", "发送测试邮件", to).await;
     Ok(Json(json!({ "ok": true, "to": to })))
 }

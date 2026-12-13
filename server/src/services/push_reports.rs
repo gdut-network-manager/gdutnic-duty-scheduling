@@ -1,13 +1,16 @@
 use crate::db::DbPool;
 use crate::error::{AppError, AppResult};
 use crate::services::admin_store::{load_smtp_config, SmtpConfig};
-use crate::services::overview::{get_anomalies, pinyin_sort_key};
+use crate::services::overview::{pinyin_sort_key, visit_anomalies};
 use crate::services::settings::{DutySettings, SystemClockState};
-use lettre::message::header::ContentType;
+use chrono::{Datelike, Duration};
+use lettre::message::{MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+
+mod email;
 
 fn default_section() -> Value {
     json!({
@@ -130,13 +133,54 @@ pub async fn build_report_preview(
     rules: &DutySettings,
     clock: &SystemClockState,
 ) -> AppResult<Value> {
+    let mut report = report_data(db, weeks_opt, rules, clock).await?;
+    let email = email::render(&load_push_config(db).await, &report)?;
+    report["subject"] = json!(email.subject);
+    report["text"] = json!(email.text);
+    Ok(report)
+}
+
+async fn report_data(
+    db: &DbPool,
+    weeks_opt: Option<i64>,
+    rules: &DutySettings,
+    clock: &SystemClockState,
+) -> AppResult<Value> {
     let weeks = match weeks_opt {
         Some(w) if w == 1 || w == 2 || w == 4 => w,
         _ => 1,
     };
-    let anomalies = get_anomalies(db, Some(if weeks == 4 { 4 } else { 2 }), rules, clock).await?;
-    let start = anomalies["start"].as_str().unwrap_or("");
-    let end = anomalies["end"].as_str().unwrap_or("");
+    let today = clock.now_shanghai().date_naive();
+    let saturday = today - Duration::days(i64::from(today.weekday().num_days_from_sunday()) + 1);
+    let start = (saturday - Duration::days(weeks * 7 - 1)).to_string();
+    let end = saturday.to_string();
+    let month = saturday.format("%Y-%m-01").to_string();
+    let mut late = HashMap::<String, Vec<String>>::new();
+    let mut absent = HashMap::<String, Vec<String>>::new();
+    let mut monthly = HashMap::<String, usize>::new();
+    visit_anomalies(
+        db,
+        start.as_str().min(&month),
+        &end,
+        rules,
+        clock,
+        |name, status, day, time| {
+            if status == "late" && day >= month.as_str() {
+                *monthly.entry(name.to_owned()).or_default() += 1;
+            }
+            if day >= start.as_str() {
+                let rows = if status == "late" {
+                    &mut late
+                } else {
+                    &mut absent
+                };
+                rows.entry(name.to_owned())
+                    .or_default()
+                    .push(format!("{day} {time}"));
+            }
+        },
+    )
+    .await?;
 
     // Map member -> group_name
     let grp_rows = db
@@ -153,54 +197,32 @@ pub async fn build_report_preview(
     }
 
     let mut sort_keys: HashMap<String, String> = HashMap::new();
-    let build_section = |arr: &[Value], sk: &mut HashMap<String, String>| -> Vec<Value> {
-        arr.iter()
-            .map(|item| {
-                let name = item["name"].as_str().unwrap_or("").to_string();
-                let count = item["count"].as_i64().unwrap_or(0);
-                let grp = group_map
-                    .get(&name)
-                    .cloned()
-                    .unwrap_or_else(|| "会员".to_string());
-                sk.entry(name.clone())
-                    .or_insert_with(|| pinyin_sort_key(&name));
-                sk.entry(grp.clone())
-                    .or_insert_with(|| pinyin_sort_key(&grp));
-                json!({
-                    "name": name,
-                    "count": count,
-                    "dates": [],
-                    "month_late": count,
-                    "group": grp,
+    let build_section =
+        |arr: HashMap<String, Vec<String>>, sk: &mut HashMap<String, String>| -> Vec<Value> {
+            arr.into_iter()
+                .map(|(name, mut dates)| {
+                    dates.sort();
+                    let grp = group_map
+                        .get(&name)
+                        .cloned()
+                        .unwrap_or_else(|| "会员".to_string());
+                    sk.entry(name.clone())
+                        .or_insert_with(|| pinyin_sort_key(&name));
+                    sk.entry(grp.clone())
+                        .or_insert_with(|| pinyin_sort_key(&grp));
+                    json!({
+                        "name": name,
+                        "count": dates.len(),
+                        "dates": dates,
+                        "month_late": monthly.get(&name).copied().unwrap_or_default(),
+                        "group": grp,
+                    })
                 })
-            })
-            .collect()
-    };
+                .collect()
+        };
 
-    let late_raw = anomalies["late"].as_array().cloned().unwrap_or_default();
-    let absent_raw = anomalies["absent"].as_array().cloned().unwrap_or_default();
-    let late_rows = build_section(&late_raw, &mut sort_keys);
-    let absent_rows = build_section(&absent_raw, &mut sort_keys);
-
-    let mut lines = vec![format!("GDUTNIC 考勤情况 · {start} 至 {end}"), String::new()];
-    if late_rows.is_empty() && absent_rows.is_empty() {
-        lines.push("本期暂无迟到或旷班记录。".to_string());
-    } else {
-        for item in &late_rows {
-            lines.push(format!(
-                "- {}：迟到 {} 次",
-                item["name"].as_str().unwrap_or(""),
-                item["count"].as_i64().unwrap_or(0),
-            ));
-        }
-        for item in &absent_rows {
-            lines.push(format!(
-                "- {}：旷班 {} 次",
-                item["name"].as_str().unwrap_or(""),
-                item["count"].as_i64().unwrap_or(0),
-            ));
-        }
-    }
+    let late_rows = build_section(late, &mut sort_keys);
+    let absent_rows = build_section(absent, &mut sort_keys);
 
     Ok(json!({
         "start": start,
@@ -211,13 +233,17 @@ pub async fn build_report_preview(
             "late": late_rows,
             "absent": absent_rows,
         },
-        "subject": format!("考勤情况 · {start} 至 {end}"),
-        "text": lines.join("\n"),
     }))
 }
 
 /// Async non-blocking SMTP email sender using Lettre + Rustls.
-pub async fn send_email(smtp: &SmtpConfig, to: &str, subject: &str, body: &str) -> AppResult<()> {
+pub async fn send_email(
+    smtp: &SmtpConfig,
+    to: &str,
+    subject: &str,
+    body: &str,
+    html: Option<&str>,
+) -> AppResult<()> {
     if !smtp.enabled {
         return Err(AppError::bad_request("SMTP 发信未启用"));
     }
@@ -239,10 +265,15 @@ pub async fn send_email(smtp: &SmtpConfig, to: &str, subject: &str, body: &str) 
             .trim()
             .parse()
             .map_err(|_| AppError::bad_request("收件人邮箱格式无效"))?)
-        .subject(subject)
-        .header(ContentType::TEXT_PLAIN)
-        .body(body.to_string())
-        .map_err(|e| AppError::internal(format!("构造邮件失败: {e}")))?;
+        .subject(subject);
+    let email = match html {
+        Some(html) => email.multipart(MultiPart::alternative_plain_html(
+            body.to_owned(),
+            html.to_owned(),
+        )),
+        None => email.singlepart(SinglePart::plain(body.to_owned())),
+    }
+    .map_err(|e| AppError::internal(format!("构造邮件失败: {e}")))?;
 
     let mut builder = if smtp.security == "ssl" || smtp.port == 465 {
         AsyncSmtpTransport::<Tokio1Executor>::relay(&smtp.host)
@@ -283,7 +314,11 @@ pub async fn run_due_deliveries(
     let recipients: Vec<String> = cfg
         .get("recipients")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
         .unwrap_or_default();
     if recipients.is_empty() {
         return Ok(0);
@@ -314,15 +349,22 @@ pub async fn run_due_deliveries(
     }
 
     let weeks = cfg.get("weeks").and_then(Value::as_i64);
-    let report = build_report_preview(db, weeks, rules, clock).await?;
-    let subject = report["subject"].as_str().unwrap_or("GDUTNIC 考勤汇总");
-    let text = report["text"].as_str().unwrap_or("");
+    let report = report_data(db, weeks, rules, clock).await?;
+    let email = email::render(&cfg, &report)?;
     let updated_at = clock.now_iso();
     let mut sent = 0usize;
 
     for recipient in &recipients {
         let id = crate::auth::random_hex(16);
-        let (state, err_msg) = match send_email(&smtp, recipient, subject, text).await {
+        let (state, err_msg) = match send_email(
+            &smtp,
+            recipient,
+            &email.subject,
+            &email.text,
+            Some(&email.html),
+        )
+        .await
+        {
             Ok(()) => {
                 sent += 1;
                 ("sent", String::new())
@@ -344,4 +386,34 @@ pub async fn run_due_deliveries(
             .await;
     }
     Ok(sent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn report_distinguishes_complete_week_from_month_to_date() {
+        let db = DbPool::Sqlite(sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap());
+        db.init_schema(std::path::Path::new(".")).await.unwrap();
+        let sunday = chrono::DateTime::parse_from_rfc3339("2026-12-13T12:00:00+08:00").unwrap();
+        let clock = SystemClockState {
+            mode: "manual".into(),
+            offset_seconds: (sunday.timestamp() - chrono::Utc::now().timestamp()) as f64,
+            ..Default::default()
+        };
+        for day in ["2026-12-01", "2026-12-06", "2026-12-12", "2026-12-13"] {
+            db.execute(
+                "INSERT INTO attendance_history(day,start,end,name,checked_at,archived_at,final_status) VALUES(?,'09:00','10:00','甲','','','late')",
+                &[day.into()],
+            ).await.unwrap();
+        }
+        let report = build_report_preview(&db, Some(1), &DutySettings::default(), &clock)
+            .await
+            .unwrap();
+        let row = &report["sections"]["late"][0];
+        assert_eq!(row["dates"], json!(["2026-12-06 09:00", "2026-12-12 09:00"]));
+        assert_eq!(row["count"], 2);
+        assert_eq!(row["month_late"], 3);
+    }
 }

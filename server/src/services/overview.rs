@@ -428,12 +428,47 @@ pub async fn get_anomalies(
 
     let mut late_counts: HashMap<String, i64> = HashMap::new();
     let mut absent_counts: HashMap<String, i64> = HashMap::new();
+    visit_anomalies(
+        db,
+        &start_day,
+        &end_day,
+        rules,
+        clock,
+        |name, status, _, _| {
+            let counts = if status == "late" {
+                &mut late_counts
+            } else {
+                &mut absent_counts
+            };
+            *counts.entry(name.to_owned()).or_default() += 1;
+        },
+    )
+    .await?;
+
+    Ok(json!({
+        "weeks": weeks,
+        "start": start_day,
+        "end": end_day,
+        "late": rank(late_counts),
+        "absent": rank(absent_counts),
+    }))
+}
+
+pub(super) async fn visit_anomalies(
+    db: &DbPool,
+    start_day: &str,
+    end_day: &str,
+    rules: &DutySettings,
+    clock: &SystemClockState,
+    mut record: impl FnMut(&str, &str, &str, &str),
+) -> AppResult<()> {
+    let now = clock.now_shanghai();
     let mut seen: HashSet<(String, String, String, String)> = HashSet::new();
 
     let rows = db
         .fetch_all(
             "SELECT id, day, start, end FROM shifts WHERE day>=? AND day<=?",
-            &[start_day.clone().into(), end_day.clone().into()],
+            &[start_day.into(), end_day.into()],
         )
         .await?;
     let ids: Vec<i64> = rows.iter().map(|r| r.get_i64("id")).collect();
@@ -467,10 +502,8 @@ pub async fn get_anomalies(
                     m.name.clone(),
                     m.checked_at.clone().unwrap_or_default(),
                 ));
-                if st == "late" {
-                    *late_counts.entry(m.name.clone()).or_insert(0) += 1;
-                } else if st == "absent" {
-                    *absent_counts.entry(m.name.clone()).or_insert(0) += 1;
+                if st == "late" || st == "absent" {
+                    record(&m.name, &st, &day, &start);
                 }
             }
         }
@@ -479,7 +512,7 @@ pub async fn get_anomalies(
     let h_rows = db
         .fetch_all(
             "SELECT day, start, end, name, checked_at, final_status FROM attendance_history WHERE day>=? AND day<=?",
-            &[start_day.clone().into(), end_day.clone().into()],
+            &[start_day.into(), end_day.into()],
         )
         .await?;
     for r in h_rows {
@@ -501,42 +534,41 @@ pub async fn get_anomalies(
             &day,
             &start,
             &end,
-            if checked_at.is_empty() { None } else { Some(&checked_at) },
+            if checked_at.is_empty() {
+                None
+            } else {
+                Some(&checked_at)
+            },
             "",
             &r.get_str("final_status"),
             rules,
             now,
         );
-        if st == "late" {
-            *late_counts.entry(name).or_insert(0) += 1;
-        } else if st == "absent" {
-            *absent_counts.entry(name).or_insert(0) += 1;
+        if st == "late" || st == "absent" {
+            record(&name, &st, &day, &start);
         }
     }
+    Ok(())
+}
 
-    let rank = |counts: HashMap<String, i64>| -> Vec<Value> {
-        let mut items: Vec<(String, String, i64)> = counts
-            .into_iter()
-            .filter(|(_, c)| *c > 0)
-            .map(|(n, c)| {
-                let k = pinyin_sort_key(&n);
-                (n, k, c)
-            })
-            .collect();
-        items.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)).then_with(|| a.0.cmp(&b.0)));
-        items
-            .into_iter()
-            .map(|(name, _, count)| json!({ "name": name, "count": count }))
-            .collect()
-    };
-
-    Ok(json!({
-        "weeks": weeks,
-        "start": start_day,
-        "end": end_day,
-        "late": rank(late_counts),
-        "absent": rank(absent_counts),
-    }))
+fn rank(counts: HashMap<String, i64>) -> Vec<Value> {
+    let mut items: Vec<(String, String, i64)> = counts
+        .into_iter()
+        .filter(|(_, c)| *c > 0)
+        .map(|(n, c)| {
+            let k = pinyin_sort_key(&n);
+            (n, k, c)
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    items
+        .into_iter()
+        .map(|(name, _, count)| json!({ "name": name, "count": count }))
+        .collect()
 }
 
 /// Exact `GET /api/member/schedule-list` payload matching `web/member-schedules.js`.
