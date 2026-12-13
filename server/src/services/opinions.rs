@@ -139,7 +139,8 @@ pub async fn stage_image(
     let id = crate::auth::random_hex(16);
     let cleanup_after = Utc::now().timestamp() + 3600;
 
-    let (backend, bucket, object_key) = if let Some(s3) = &cfg.opinion_s3 {
+    let (backend, bucket, object_key) = if cfg.upload_opinions_to_s3 {
+        let s3 = cfg.opinion_s3.as_ref().ok_or_else(|| AppError::internal("S3 存储未配置"))?;
         let key = format!("{}/{}", s3.prefix.trim_matches('/'), id);
         s3_put_object(client, s3, &key, mime, &bytes).await?;
         ("s3", s3.bucket.clone(), key)
@@ -179,7 +180,7 @@ pub async fn read_image(
 ) -> AppResult<(String, Vec<u8>)> {
     let row = db
         .fetch_optional(
-            "SELECT backend, object_key, mime FROM opinion_attachments WHERE id=? AND record_id IS NOT NULL",
+            "SELECT backend, bucket, object_key, mime FROM opinion_attachments WHERE id=? AND record_id IS NOT NULL",
             &[ident.into()],
         )
         .await?
@@ -192,7 +193,7 @@ pub async fn read_image(
             .opinion_s3
             .as_ref()
             .ok_or_else(|| AppError::internal("S3 存储未配置"))?;
-        let data = s3_get_object(client, s3, &object_key).await?;
+        let data = s3_get_object(client, s3, &row.get_str("bucket"), &object_key).await?;
         Ok((mime, data))
     } else {
         let path = local_attachment_path(cfg, &object_key);
@@ -311,7 +312,7 @@ pub async fn cleanup_orphan_attachments(
     let now = Utc::now().timestamp();
     let rows = db
         .fetch_all(
-            "SELECT id, backend, object_key FROM opinion_attachments WHERE record_id IS NULL AND cleanup_after <= ? LIMIT 50",
+            "SELECT id, backend, bucket, object_key FROM opinion_attachments WHERE record_id IS NULL AND cleanup_after <= ? ORDER BY cleanup_after LIMIT 50",
             &[now.into()],
         )
         .await?;
@@ -320,16 +321,32 @@ pub async fn cleanup_orphan_attachments(
         let id = r.get_str("id");
         let backend = r.get_str("backend");
         let key = r.get_str("object_key");
-        if backend == "s3" {
-            if let Some(s3) = &cfg.opinion_s3 {
-                let _ = s3_delete_object(client, s3, &key).await;
+        let removed = if backend == "s3" {
+            match &cfg.opinion_s3 {
+                Some(s3) => s3_delete_object(client, s3, &r.get_str("bucket"), &key)
+                    .await
+                    .is_ok(),
+                None => false,
             }
         } else {
-            let _ = tokio::fs::remove_file(local_attachment_path(cfg, &key)).await;
+            match tokio::fs::remove_file(local_attachment_path(cfg, &key)).await {
+                Ok(()) => true,
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            }
+        };
+        if !removed {
+            db.execute(
+                "UPDATE opinion_attachments SET cleanup_after=? WHERE id=? AND record_id IS NULL",
+                &[(now + 300).into(), id.into()],
+            )
+            .await?;
+            continue;
         }
-        let _ = db
-            .execute("DELETE FROM opinion_attachments WHERE id=?", &[id.into()])
-            .await;
+        db.execute(
+            "DELETE FROM opinion_attachments WHERE id=? AND record_id IS NULL",
+            &[id.into()],
+        )
+        .await?;
         cleaned += 1;
     }
     Ok(cleaned)
@@ -363,12 +380,13 @@ async fn s3_signed_request(
     client: &reqwest::Client,
     s3: &S3Config,
     method: reqwest::Method,
+    bucket: &str,
     key: &str,
     content_type: Option<&str>,
     body: &[u8],
 ) -> AppResult<reqwest::Response> {
     let endpoint = s3.endpoint.trim_end_matches('/');
-    let path = format!("/{}/{}", s3.bucket.trim_matches('/'), key.trim_start_matches('/'));
+    let path = format!("/{}/{}", bucket.trim_matches('/'), key.trim_start_matches('/'));
     let full_url = format!("{endpoint}{path}");
     let parsed = url::Url::parse(&full_url).map_err(|e| AppError::internal(e.to_string()))?;
     let host = parsed.host_str().unwrap_or("").to_string();
@@ -431,15 +449,29 @@ async fn s3_put_object(
     mime: &str,
     body: &[u8],
 ) -> AppResult<()> {
-    let resp = s3_signed_request(client, s3, reqwest::Method::PUT, key, Some(mime), body).await?;
+    let resp = s3_signed_request(
+        client,
+        s3,
+        reqwest::Method::PUT,
+        &s3.bucket,
+        key,
+        Some(mime),
+        body,
+    )
+    .await?;
     if !resp.status().is_success() {
         return Err(AppError::internal(format!("S3 上传失败: {}", resp.status())));
     }
     Ok(())
 }
 
-async fn s3_get_object(client: &reqwest::Client, s3: &S3Config, key: &str) -> AppResult<Vec<u8>> {
-    let resp = s3_signed_request(client, s3, reqwest::Method::GET, key, None, &[]).await?;
+async fn s3_get_object(
+    client: &reqwest::Client,
+    s3: &S3Config,
+    bucket: &str,
+    key: &str,
+) -> AppResult<Vec<u8>> {
+    let resp = s3_signed_request(client, s3, reqwest::Method::GET, bucket, key, None, &[]).await?;
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Err(AppError::not_found("图片不存在"));
     }
@@ -452,7 +484,41 @@ async fn s3_get_object(client: &reqwest::Client, s3: &S3Config, key: &str) -> Ap
         .map_err(|e| AppError::internal(format!("S3 读取流失败: {e}")))
 }
 
-async fn s3_delete_object(client: &reqwest::Client, s3: &S3Config, key: &str) -> AppResult<()> {
-    let _ = s3_signed_request(client, s3, reqwest::Method::DELETE, key, None, &[]).await?;
+async fn s3_delete_object(client: &reqwest::Client, s3: &S3Config, bucket: &str, key: &str) -> AppResult<()> {
+    let resp = s3_signed_request(client, s3, reqwest::Method::DELETE, bucket, key, None, &[]).await?;
+    if !resp.status().is_success() {
+        return Err(AppError::internal(format!("S3 删除失败: {}", resp.status())));
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires OPINION_STORAGE=s3, an isolated DATA_DIR and a disposable private bucket"]
+    async fn screenshot_s3_round_trip() -> anyhow::Result<()> {
+        let mut cfg = AppConfig::load()?;
+        assert!(cfg.upload_opinions_to_s3);
+        let db = DbPool::Sqlite(sqlx::SqlitePool::connect("sqlite::memory:").await?);
+        db.init_schema(&cfg.root_dir).await?;
+        let client = reqwest::Client::new();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2, 2).write_to(&mut png, image::ImageFormat::Png)?;
+        let bytes = png.into_inner();
+        let (id, _, _) = stage_image(&cfg, &db, &client, bytes.clone()).await?;
+        save_opinion(&db, "test", "test", "test", true, "test", "", "", &[id.clone()]).await?;
+        cfg.upload_opinions_to_s3 = false;
+        cfg.opinion_s3.as_mut().unwrap().bucket = "unused-bucket".into();
+        assert_eq!(read_image(&cfg, &db, &client, &id).await?.1, bytes);
+        delete_opinion(&db, "test").await?;
+        let storage = cfg.opinion_s3.take();
+        assert_eq!(cleanup_orphan_attachments(&cfg, &db, &client).await?, 0);
+        db.execute("UPDATE opinion_attachments SET cleanup_after=0", &[])
+            .await?;
+        cfg.opinion_s3 = storage;
+        assert_eq!(cleanup_orphan_attachments(&cfg, &db, &client).await?, 1);
+        Ok(())
+    }
 }

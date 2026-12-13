@@ -306,7 +306,31 @@ docker compose --env-file data/.env up -d --wait mysql
 
 点「新增记录」，填标题、描述，并提供原帖链接或截图；手机可选图，电脑可粘贴，每条最多 6 张静态 PNG/JPEG/WebP，每张 5 MiB。相同链接可先打开已有记录，也可继续记录新进展。登记时间和登记人由系统填写，不受编辑影响。删除需要二次确认。
 
-截图默认存于 `data/opinion-attachments/`，部署者也可选择私有 MinIO/S3；[配置、入口大小限制与备份](docs/kubernetes.md#舆情截图存储)。
+#### 舆情截图存储
+
+默认写入 `data/opinion-attachments/`。使用私有 MinIO/S3 时，先创建私有桶，确保应用能访问 S3 API 地址（不是 MinIO 控制台）。**Helm** 在 `helm/values.yaml` 设置 `opinionStorage.backend: s3`，参见 [Secret 与 values 示例](docs/kubernetes.md#舆情截图存储)。
+
+**Docker** 在应用容器的 `--env-file` 中设置以下变量，替换示例值并重建容器。沿用现有数据库和 `/app/data` 挂载。
+
+```dotenv
+OPINION_STORAGE=s3
+OPINION_S3_ENDPOINT=https://minio.example.internal
+OPINION_S3_BUCKET=duty-private
+OPINION_S3_REGION=us-east-1
+OPINION_S3_PREFIX=opinion-attachments
+AWS_ACCESS_KEY_ID=替换为访问密钥ID
+AWS_SECRET_ACCESS_KEY=替换为访问密钥
+```
+
+**Docker Compose 新部署**：将 `.env.example` 复制到 `data/.env`，填写两个 MySQL 密码和上述配置。保留已有的 `data/mysql-config/runtime.cnf`，首次部署可创建空文件。执行：
+
+```bash
+mkdir -p data/mysql-config
+touch data/mysql-config/runtime.cnf
+docker compose --env-file data/.env --profile app up -d --build
+```
+
+`app` 配置启动应用和 MySQL，应用监听宿主机 `127.0.0.1:50025`，使用独立命名卷 `app-data`，不会自动复制宿主机旧 `data/` 下的截图和管理员文件。只启动 MySQL 时，需在实际运行应用的进程中配置存储。切换后可上传一张截图，在桶的指定前缀下确认新增对象，再从平台打开截图验证读取。
 
 ## 权限组与访问范围
 
