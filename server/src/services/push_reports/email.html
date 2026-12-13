@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{title}</title>
+  <style>
+    @media (max-width: 520px) {{
+      .page {{ padding: 12px 6px !important }}
+      .content {{ padding: 18px 12px !important }}
+      h1 {{ font-size: 19px !important }}
+      .range {{ display:block; font-size:15px; font-weight:500; margin-top:4px }}
+      .separator {{ display:none }}
+      th, td {{ padding: 8px 3px !important; font-size: 12px !important }}
+    }}
+    @media (prefers-color-scheme: dark) {{
+      .page {{ background: #0F1417 !important }}
+      .letter {{ background: #262B2D !important; color: #DEE3E6 !important; border-color: #40484C !important }}
+      .bar {{ background: #354A53 !important; color: #CFE6F2 !important }}
+      h2 {{ color: #8AD0EE !important }}
+      th {{ background: #171C1F !important }}
+      th, .note {{ color: #C0C8CC !important }}
+      td, .note {{ border-color: #40484C !important }}
+    }}
+  </style>
+</head>
+<body style="margin:0">
+  <div class="page" style="padding:32px 16px;background:#F6F9FC;font:15px/1.6 Roboto,'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif">
+    <div class="letter" style="max-width:640px;margin:auto;background:#FFFFFF;color:#191C1E;border:1px solid #C3CDD2;border-radius:24px;overflow:hidden;overflow-wrap:anywhere">
+      <div class="bar" style="background:#D0E6F2;color:#1B6D88;padding:14px 24px;font-size:14px"><strong>GDUTNIC</strong> &nbsp; 排班签到系统</div>
+      <div class="content" style="padding:24px">
+        <h1 style="margin:0 0 10px;font-size:22px;line-height:1.45">{heading}</h1>
+        {opening}
+        {sections}
+        {closing}
+      </div>
+    </div>
+  </div>
+</body>
+</html>
